@@ -1,0 +1,704 @@
+import {
+  checkedApiPath,
+  error,
+  probeCatalogHealth,
+  publicCatalog,
+  requestApple,
+  requestPlayback,
+  sendListeningEvent,
+  userAgent,
+  webOrigin,
+} from "./apple-api.mjs";
+import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
+import { artworkUrl, toItem, toTrack } from "./models.mjs";
+
+export { error, publicCatalog } from "./apple-api.mjs";
+
+const sessionKey = "appleMusicAccount";
+const profileKey = "appleMusicProfile";
+const signedOutManualKey = "appleMusicSignedOutManualToken";
+const versionCacheKey = "appleMusicPluginCacheVersion";
+export const pluginCacheVersion = "0.1.14";
+export const ALL_DATA_CACHE_ROOTS = [
+  "home",
+  "browse",
+  "profile",
+  "hotSearches",
+  "library",
+  "album",
+  "artist",
+  "playlist",
+  "lyrics",
+  "similar",
+];
+const storefrontPath = "/v1/me/storefront";
+const profileKept = 24 * 60 * 60 * 1000;
+const sessionVerifyTtlMs = 6 * 60 * 60 * 1000;
+const accountVerifyTimeoutMs = 6_000;
+const verifyRetryDelayMs = 250;
+const profileRequestTimeoutMs = 8_000;
+const signInProfileTimeoutMs = 4_000;
+
+let loginAttempt = 0;
+let sessionGeneration = 0;
+let profileRequest;
+const sessionResetters = [];
+
+export function onSessionReset(reset) {
+  sessionResetters.push(reset);
+}
+
+function savedSession() {
+  return host.storage.get(sessionKey);
+}
+
+function currentSession(id, generation) {
+  const session = savedSession();
+  if (session?.id !== id || generation !== sessionGeneration) {
+    throw error("signIn", "The Apple Music account changed.");
+  }
+  return session;
+}
+
+function asAccount(session) {
+  const profile = host.storage.get(profileKey);
+  const region = session.storefront.toUpperCase();
+  return {
+    id: session.id,
+    name:
+      profile?.id === session.id && profile.name
+        ? profile.name
+        : `Apple Music (${region})`,
+    ...(profile?.id === session.id && profile.imageUrl
+      ? { imageUrl: profile.imageUrl }
+      : {}),
+  };
+}
+
+function cookieValue(cookie, name) {
+  if (typeof cookie !== "string") return "";
+  for (const part of cookie.split(";")) {
+    const at = part.indexOf("=");
+    if (at <= 0 || part.slice(0, at).trim() !== name) continue;
+    const value = part.slice(at + 1).trim().replace(/^"(.*)"$/, "$1");
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  return "";
+}
+
+function validUserToken(token) {
+  return typeof token === "string" && /^[\x21-\x7e]{1,8192}$/.test(token);
+}
+
+function normalizeManualUserToken(raw) {
+  if (typeof raw !== "string") return "";
+  let value = raw.trim();
+  if (!value) return "";
+  const cookieMatch = value.match(/(?:^|;\s*)media-user-token\s*=\s*([^;]+)/i);
+  if (cookieMatch) value = cookieMatch[1].trim();
+  value = value.replace(/^"(.*)"$/, "$1").trim();
+  try {
+    const decoded = decodeURIComponent(value);
+    if (validUserToken(decoded)) value = decoded;
+  } catch {
+    // Keep raw token when it contains unescaped percent sequences.
+  }
+  return value;
+}
+
+function readManualTokenSetting(settings) {
+  const raw = settings && Object.prototype.hasOwnProperty.call(settings, "mediaUserToken")
+    ? settings.mediaUserToken
+    : typeof host.setting === "function"
+      ? host.setting("mediaUserToken")
+      : "";
+  return normalizeManualUserToken(raw);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function readStorefront(result) {
+  const id = result?.data?.[0]?.id;
+  if (typeof id !== "string" || !/^[a-z]{2}$/.test(id)) {
+    throw error("failed", "Apple Music did not return a storefront.");
+  }
+  return id;
+}
+
+async function verifySession(userToken, { signal } = {}) {
+  return readStorefront(
+    await requestApple(checkedApiPath(storefrontPath).href, { userToken, signal }),
+  );
+}
+
+function replaceSession(session) {
+  sessionGeneration++;
+  if (session) host.storage.set(sessionKey, session);
+  else host.storage.remove(sessionKey);
+  host.storage.remove(profileKey);
+  for (const reset of sessionResetters) reset();
+}
+
+function commitSignIn(userToken, storefront, { source = "web", verifiedAt = Date.now() } = {}) {
+  const session = {
+    id: host.crypto.md5(userToken),
+    storefront,
+    userToken,
+    source,
+    verifiedAt,
+  };
+  host.storage.remove?.(signedOutManualKey);
+  if (savedSession()?.id === session.id) host.storage.set(sessionKey, session);
+  else replaceSession(session);
+  return session;
+}
+
+async function waitProfileBriefly(session, generation) {
+  let timer;
+  try {
+    await Promise.race([
+      rememberProfile(session, generation).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, signInProfileTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function rememberProfile(session, generation) {
+  const kept = host.storage.get(profileKey);
+  if (kept?.id === session.id && Date.now() - kept.at < profileKept) return;
+  if (profileRequest?.generation === generation) return profileRequest.job;
+
+  const client = makeClient(session, generation);
+  const job = (async () => {
+    const [social, own] = await Promise.allSettled([
+      client.get("/v1/me/social-profile", { signal: AbortSignal.timeout(profileRequestTimeoutMs) }),
+      client.get("/v1/me/account", { signal: AbortSignal.timeout(profileRequestTimeoutMs) }),
+    ]);
+    if (generation !== sessionGeneration) return;
+    const attributes = social.value?.data?.[0]?.attributes;
+    const name = attributes?.name?.trim();
+    const signature =
+      typeof attributes?.bio === "string" ? attributes.bio : undefined;
+    const imageUrl = artworkUrl(
+      attributes?.artwork ?? own.value?.data?.[0]?.attributes?.avatarArtwork,
+      300,
+    );
+    if (
+      name ||
+      imageUrl ||
+      social.status === "fulfilled" ||
+      own.status === "fulfilled"
+    ) {
+      host.storage.set(profileKey, {
+        id: session.id,
+        name,
+        imageUrl,
+        signature,
+        at: Date.now(),
+      });
+    }
+  })();
+  profileRequest = { generation, job };
+  const done = () => {
+    if (profileRequest?.job === job) profileRequest = undefined;
+  };
+  void job.then(done, done);
+  return job;
+}
+
+function saveVerifiedSession(session, generation, storefront) {
+  const latest = currentSession(session.id, generation);
+  host.storage.set(sessionKey, {
+    ...latest,
+    storefront,
+    verifiedAt: Date.now(),
+  });
+}
+
+export async function account() {
+  const metadataCacheKey = "appleMusicEquivalentMetadataCache";
+  if (host.cache?.invalidate) {
+    if (!host.storage.get(metadataCacheKey)) {
+      host.cache.invalidate(ALL_DATA_CACHE_ROOTS);
+      host.storage.set(metadataCacheKey, true);
+      host.storage.set(versionCacheKey, pluginCacheVersion);
+    } else if (host.storage.get(versionCacheKey) !== pluginCacheVersion) {
+      host.cache.invalidate(ALL_DATA_CACHE_ROOTS);
+      host.storage.set(versionCacheKey, pluginCacheVersion);
+    }
+  }
+
+  const manualToken = readManualTokenSetting();
+  if (!manualToken) {
+    if (host.storage.get(signedOutManualKey)) host.storage.remove?.(signedOutManualKey);
+  } else if (validUserToken(manualToken) && typeof host.crypto?.md5 === "function") {
+    const manualId = host.crypto.md5(manualToken);
+    const ignoredId = host.storage.get(signedOutManualKey);
+    const existing = savedSession();
+    const generation = sessionGeneration;
+    if (manualId !== ignoredId && existing?.userToken !== manualToken) {
+      try {
+        const storefront = await verifySession(manualToken, {
+          signal: AbortSignal.timeout(accountVerifyTimeoutMs),
+        });
+        if (generation !== sessionGeneration) return null;
+        const committed = commitSignIn(manualToken, storefront, { source: "manual" });
+        void rememberProfile(committed, sessionGeneration).catch(() => {});
+        return asAccount(savedSession());
+      } catch (cause) {
+        if (
+          cause?.code === "signIn" &&
+          !cause?.nonAppleBody &&
+          cause?.developerTokenValid === true &&
+          existing?.source === "manual" &&
+          generation === sessionGeneration
+        ) {
+          replaceSession(null);
+          return null;
+        }
+      }
+    }
+  }
+
+  const session = savedSession();
+  const generation = sessionGeneration;
+  if (!session?.userToken) return null;
+  if (
+    Number.isFinite(session.verifiedAt) &&
+    Date.now() - session.verifiedAt < sessionVerifyTtlMs
+  ) {
+    void rememberProfile(session, generation).catch(() => {});
+    return asAccount(session);
+  }
+
+  const client = makeClient(session, generation);
+  try {
+    const storefront = readStorefront(
+      await client.get(storefrontPath, { signal: AbortSignal.timeout(accountVerifyTimeoutMs) }),
+    );
+    saveVerifiedSession(session, generation, storefront);
+    const updated = savedSession();
+    if (updated && generation === sessionGeneration) {
+      void rememberProfile(updated, generation).catch(() => {});
+    }
+  } catch (cause) {
+    if (generation !== sessionGeneration) return null;
+    if (cause?.code === "signIn" && !cause?.nonAppleBody) {
+      const catalogOk = cause.developerTokenValid === true
+        ? true
+        : (await probeCatalogHealth({
+          storefront: session.storefront || "us",
+          signal: AbortSignal.timeout(4_000),
+        })).ok;
+      if (generation !== sessionGeneration) return null;
+      if (catalogOk) {
+        await delay(verifyRetryDelayMs);
+        if (generation !== sessionGeneration) return null;
+        try {
+          const storefront = readStorefront(
+            await client.get(storefrontPath, {
+              signal: AbortSignal.timeout(accountVerifyTimeoutMs),
+              skipCatalogProbe: true,
+            }),
+          );
+          saveVerifiedSession(session, generation, storefront);
+          const updated = savedSession();
+          if (updated && generation === sessionGeneration) {
+            void rememberProfile(updated, generation).catch(() => {});
+          }
+        } catch (confirmErr) {
+          if (generation !== sessionGeneration) return null;
+          if (confirmErr?.code === "signIn" && !confirmErr?.nonAppleBody) {
+            replaceSession(null);
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return generation === sessionGeneration && savedSession()?.userToken
+    ? asAccount(savedSession())
+    : null;
+}
+
+export async function signIn() {
+  const attempt = ++loginAttempt;
+  const manualToken = readManualTokenSetting();
+  if (manualToken) {
+    if (!validUserToken(manualToken)) {
+      throw error(
+        "signIn",
+        "That isn't a media-user-token. Paste the value of the media-user-token cookie.",
+      );
+    }
+    const storefront = await verifySession(manualToken);
+    if (attempt !== loginAttempt) return null;
+    const session = commitSignIn(manualToken, storefront, { source: "manual" });
+    const generation = sessionGeneration;
+    await waitProfileBriefly(session, generation);
+    return attempt === loginAttempt && generation === sessionGeneration
+      ? asAccount(savedSession())
+      : null;
+  }
+
+  if (typeof host.webSignIn !== "function") {
+    throw error(
+      "unsupported",
+      "This version of YesPlayMusic can't show Apple Music's sign-in page.",
+    );
+  }
+
+  let cookie;
+  try {
+    ({ cookie } = await host.webSignIn({
+      url: `${webOrigin}/${accountStorefront() || "us"}/browse`,
+      cookiesOf: webOrigin,
+      until: ["media-user-token"],
+      userAgent,
+    }));
+  } catch (cause) {
+    if (attempt !== loginAttempt) return null;
+    const message = String(cause?.message ?? cause ?? "");
+    if (/cancel|closed by|window.*clos/i.test(message)) {
+      throw error("signIn", "Apple Music sign-in was cancelled.");
+    }
+    throw error(
+      "setup",
+      "Apple Music could not open the sign-in window. Check your system's web view or use a Media User Token.",
+    );
+  }
+  if (attempt !== loginAttempt) return null;
+
+  const userToken = cookieValue(cookie ?? "", "media-user-token");
+  if (!validUserToken(userToken)) {
+    throw error("signIn", "Apple Music didn't sign you in.");
+  }
+  const storefront = await verifySession(userToken);
+  if (attempt !== loginAttempt) return null;
+
+  const session = commitSignIn(userToken, storefront, { source: "web" });
+  const generation = sessionGeneration;
+  await waitProfileBriefly(session, generation);
+  return attempt === loginAttempt && generation === sessionGeneration
+    ? asAccount(savedSession())
+    : null;
+}
+
+export function signOut() {
+  loginAttempt++;
+  const manual = readManualTokenSetting();
+  if (manual && validUserToken(manual) && typeof host.crypto?.md5 === "function") {
+    host.storage.set?.(signedOutManualKey, host.crypto.md5(manual));
+  } else {
+    host.storage.remove?.(signedOutManualKey);
+  }
+  replaceSession(null);
+}
+
+export async function testConnection({ settings = {} } = {}) {
+  const manualToken = readManualTokenSetting(settings);
+  if (manualToken) {
+    if (!validUserToken(manualToken)) {
+      throw error(
+        "signIn",
+        "That isn't a media-user-token. Paste the value of the media-user-token cookie.",
+      );
+    }
+    await verifySession(manualToken);
+    return host.t("Apple Music account connection succeeded.");
+  }
+  const session = savedSession();
+  if (session?.userToken) {
+    await makeClient(session, sessionGeneration).get(storefrontPath);
+    return host.t("Apple Music account connection succeeded.");
+  }
+  const storefront = /^[a-z]{2}$/i.test(settings.storefront ?? "")
+    ? settings.storefront.toLowerCase()
+    : "us";
+  await publicCatalog(`/v1/catalog/${storefront}/charts?types=songs&limit=1`);
+  return host.t(
+    "Apple Music catalog connection succeeded. Sign in for personal features.",
+  );
+}
+
+async function hydrateReplayResources(client, kind, ids, include = "") {
+  const byId = new Map();
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return byId;
+  const library = kind.startsWith("library-");
+  const get = library ? client.get : publicCatalog;
+  const base = library ? `/v1/me/library/${kind.slice(8)}` : `/v1/catalog/${client.storefront}/${kind}`;
+  for (let offset = 0; offset < unique.length; offset += 100) {
+    const batch = unique.slice(offset, offset + 100);
+    const params = new URLSearchParams({ ids: batch.join(",") });
+    if (include) params.set("include", include);
+    const res = await get(`${base}?${params}`).catch((err) => {
+      if (err?.code === "unavailable" || err?.status === 404) return null;
+      return null;
+    });
+    for (const item of res?.data ?? []) {
+      if (item?.id && item.attributes) byId.set(item.id, item);
+    }
+  }
+  if (kind === "songs") {
+    const missing = unique.filter((id) => !byId.has(id) && /^\d+$/.test(id));
+    for (let offset = 0; offset < missing.length; offset += 100) {
+      const batch = missing.slice(offset, offset + 100);
+      const params = new URLSearchParams({ "filter[equivalents]": batch.join(","), include: "artists,albums" });
+      const res = await publicCatalog(`/v1/catalog/${client.storefront}/songs?${params}`).catch(() => null);
+      const loaded = new Map((res?.data ?? []).filter((item) => item?.type === "songs").map((item) => [item.id, item]));
+      const equivalents = res?.meta?.filters?.equivalents ?? {};
+      for (const id of batch) {
+        const match = Array.isArray(equivalents[id])
+          ? equivalents[id].find((item) => item?.type === "songs" && loaded.has(item.id))
+          : null;
+        if (match) byId.set(id, loaded.get(match.id));
+      }
+    }
+  }
+  return byId;
+}
+
+export async function fetchReplay(client) {
+  const body = await client.get(
+    "/v1/me/music-summaries?filter%5Byear%5D=latest&views=top-songs,top-albums,top-artists",
+  ).catch((err) => {
+    if (err?.code === "unavailable" || err?.status === 404) return null;
+    return null;
+  });
+  const summary = (body?.data ?? []).find((item) => item?.type === "music-summaries");
+  if (!summary) return null;
+  const year = summary.attributes?.year;
+  const views = summary.views ?? {};
+  const unwrap = (entry, rels, types) => {
+    if (!entry) return null;
+    if (types.includes(entry.type)) {
+      return { resource: entry, plays: entry.attributes?.playCount };
+    }
+    for (const rel of rels) {
+      const linked = entry.relationships?.[rel]?.data?.find((item) => types.includes(item?.type));
+      if (linked) {
+        return {
+          resource: linked,
+          plays: entry.attributes?.playCount ?? linked.attributes?.playCount,
+        };
+      }
+    }
+    return null;
+  };
+  const rawSongs = (views["top-songs"]?.data ?? [])
+    .map((entry) => unwrap(entry, ["song", "songs"], ["songs", "library-songs"]))
+    .filter(Boolean);
+  const rawAlbums = (views["top-albums"]?.data ?? [])
+    .map((entry) => unwrap(entry, ["album", "albums"], ["albums", "library-albums"]))
+    .filter(Boolean);
+  const rawArtists = (views["top-artists"]?.data ?? [])
+    .map((entry) => unwrap(entry, ["artist", "artists"], ["artists", "library-artists"]))
+    .filter(Boolean);
+
+  const needsSong = (r) => !r.attributes?.name || !r.attributes?.artwork || (r.type === "songs" && !r.attributes?.playParams);
+  const needsItem = (r) => !r.attributes?.name || !r.attributes?.artwork;
+
+  const [songsMap, libSongsMap, albumsMap, libAlbumsMap, artistsMap, libArtistsMap] = await Promise.all([
+    hydrateReplayResources(client, "songs", rawSongs.filter(({ resource: r }) => r.type === "songs" && needsSong(r)).map(({ resource: r }) => r.id), "artists,albums"),
+    hydrateReplayResources(client, "library-songs", rawSongs.filter(({ resource: r }) => r.type === "library-songs" && needsSong(r)).map(({ resource: r }) => r.id), "catalog,artists,albums"),
+    hydrateReplayResources(client, "albums", rawAlbums.filter(({ resource: r }) => r.type === "albums" && needsItem(r)).map(({ resource: r }) => r.id), "artists"),
+    hydrateReplayResources(client, "library-albums", rawAlbums.filter(({ resource: r }) => r.type === "library-albums" && needsItem(r)).map(({ resource: r }) => r.id), "catalog,artists"),
+    hydrateReplayResources(client, "artists", rawArtists.filter(({ resource: r }) => r.type === "artists" && needsItem(r)).map(({ resource: r }) => r.id)),
+    hydrateReplayResources(client, "library-artists", rawArtists.filter(({ resource: r }) => r.type === "library-artists" && needsItem(r)).map(({ resource: r }) => r.id), "catalog"),
+  ]);
+  client.check();
+
+  const tracks = [];
+  for (const found of rawSongs) {
+    const map = found.resource.type === "library-songs" ? libSongsMap : songsMap;
+    const hydrated = map.get(found.resource.id) ?? found.resource;
+    const track = toTrack(hydrated, client.storefront);
+    if (!track.name) continue;
+    if (Number.isInteger(found.plays) && found.plays > 0) track.plays = found.plays;
+    tracks.push(track);
+  }
+  const albums = [];
+  for (const found of rawAlbums) {
+    const map = found.resource.type === "library-albums" ? libAlbumsMap : albumsMap;
+    const hydrated = map.get(found.resource.id) ?? found.resource;
+    const item = toItem(hydrated, client.storefront);
+    if (item.name) albums.push(item);
+  }
+  const artists = [];
+  for (const found of rawArtists) {
+    const map = found.resource.type === "library-artists" ? libArtistsMap : artistsMap;
+    const hydrated = map.get(found.resource.id) ?? found.resource;
+    const item = toItem(hydrated, client.storefront);
+    if (!item.name) continue;
+    artists.push({
+      artist: item,
+      plays: Number.isInteger(found.plays) && found.plays > 0 ? found.plays : 0,
+    });
+  }
+  if (!tracks.length && !albums.length && !artists.length) return null;
+  return {
+    year: typeof year === "number" || typeof year === "string" ? String(year) : "",
+    tracks,
+    albums,
+    artists,
+  };
+}
+
+export async function profile() {
+  const session = requireSession("Sign in to browse your Apple Music library.");
+  const generation = sessionGeneration;
+  const client = makeClient(session, generation);
+  const [, replayResult, playlistResult] = await Promise.allSettled([
+    rememberProfile(session, generation),
+    fetchReplay(client),
+    client.get("/v1/me/library/playlists?limit=100").catch(() => null),
+  ]);
+  const { name, imageUrl } = asAccount(currentSession(session.id, generation));
+  const saved = host.storage.get(profileKey);
+  const replay = replayResult.status === "fulfilled" ? replayResult.value : null;
+  if (replay?.tracks?.length) {
+    await localizeJapaneseTrackTitles(replay.tracks, session.storefront);
+  }
+  const ownPlaylists = playlistResult.status === "fulfilled"
+    ? (playlistResult.value?.data ?? [])
+      .filter((entry) => entry?.type === "library-playlists" && entry.id && entry.attributes)
+      .map((entry) => toItem(entry, session.storefront))
+      .filter((item) => item.mine)
+    : [];
+  const facts = [
+    {
+      label: host.t("Account storefront"),
+      value: session.storefront.toUpperCase(),
+    },
+  ];
+  if (replay?.year) {
+    facts.push({ label: host.t("Replay"), value: replay.year });
+  }
+  return {
+    name,
+    imageUrl,
+    ...(saved?.id === session.id && saved.signature
+      ? { signature: saved.signature }
+      : {}),
+    facts,
+    ...(ownPlaylists.length
+      ? {
+          stats: [{ label: host.t("Playlists"), value: ownPlaylists.length, link: "playlists" }],
+          playlists: ownPlaylists,
+        }
+      : {}),
+    ...(replay?.artists.length ? { topArtists: replay.artists } : {}),
+    ...(replay?.tracks.length
+      ? {
+          topTracks: {
+            title: replay.year ? `${host.t("Replay")} ${replay.year}` : host.t("Replay"),
+            tracks: replay.tracks,
+          },
+        }
+      : {}),
+  };
+}
+
+function requireSession(message) {
+  const session = savedSession();
+  if (!session?.userToken) throw error("signIn", message);
+  return session;
+}
+
+function makeClient(session, generation = sessionGeneration) {
+  const check = () => currentSession(session.id, generation);
+  const auth = {
+    check,
+    userToken: session.userToken,
+    probeStorefront: session.storefront || "us",
+  };
+  const request = (method, path, body, signal, extra) =>
+    requestApple(checkedApiPath(path).href, {
+      ...auth,
+      ...extra,
+      method,
+      body,
+      signal,
+    });
+  return {
+    id: session.id,
+    storefront: session.storefront,
+    check,
+    get: (path, { signal, skipCatalogProbe } = {}) =>
+      request("GET", path, undefined, signal, { skipCatalogProbe }),
+    post: (path, body) => request("POST", path, body),
+    put: (path, body) => request("PUT", path, body),
+    patch: (path, body) => request("PATCH", path, body),
+    delete: (path) => request("DELETE", path),
+  };
+}
+
+export function playbackClient() {
+  const session = requireSession("Sign in to play Apple Music songs.");
+  const generation = sessionGeneration;
+  const check = () => currentSession(session.id, generation);
+  return {
+    id: session.id,
+    storefront: session.storefront,
+    check,
+    request(endpoint, body) {
+      return requestPlayback(endpoint, {
+        method: "POST",
+        body,
+        userToken: session.userToken,
+        probeStorefront: session.storefront || "us",
+        check,
+      });
+    },
+  };
+}
+
+export function listeningClient() {
+  const session = requireSession("Sign in to play Apple Music songs.");
+  const generation = sessionGeneration;
+  const check = () => {
+    currentSession(session.id, generation);
+    if (host.setting("listeningHistory") !== "true") {
+      throw error("unsupported", "Listening history sync is disabled.");
+    }
+  };
+  return {
+    storefront: session.storefront,
+    send: (event) =>
+      sendListeningEvent(event, { userToken: session.userToken, check }),
+  };
+}
+
+export function personalClient() {
+  return makeClient(
+    requireSession("Sign in to browse your Apple Music library."),
+  );
+}
+
+export function hasSession() {
+  return Boolean(savedSession()?.userToken);
+}
+
+export function accountStorefront() {
+  return savedSession()?.storefront ?? "";
+}
+
+export function accountProfileName() {
+  const session = savedSession();
+  if (!session?.id) return "";
+  const profile = host.storage.get(profileKey);
+  return profile?.id === session.id && typeof profile.name === "string"
+    ? profile.name.trim()
+    : "";
+}

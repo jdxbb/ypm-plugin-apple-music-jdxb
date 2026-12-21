@@ -1,0 +1,360 @@
+{
+  "id": "jdxb.apple-music",
+  "name": "Apple Music (jdxb)",
+  "version": "0.1.14",
+  "author": "jdxb",
+  "icon": "icon.png",
+  "minAppVersion": "3.2.0",
+  "description": "Explore Apple Music, play songs and radio, browse your library, with 9-source lyrics & auto-translation, local ALAC support, and optional Japanese title restoration.",
+  "main": "index.mjs",
+  "playback": "stream",
+  "searchKinds": [
+    "tracks",
+    "albums",
+    "artists",
+    "playlists"
+  ],
+  "permissions": {
+    "network": [
+      "music.apple.com",
+      "amp-api.music.apple.com",
+      "play.music.apple.com",
+      "play.itunes.apple.com",
+      "*.itunes.apple.com",
+      "*.mzstatic.com",
+      "raw.githubusercontent.com",
+      "cdn.jsdelivr.net",
+      "fastly.jsdelivr.net",
+      "api.amll.dev",
+      "music.163.com",
+      "interface.music.163.com",
+      "interface3.music.163.com",
+      "c.y.qq.com",
+      "shc.y.qq.com",
+      "u.y.qq.com",
+      "u6.y.qq.com",
+      "krcs.kugou.com",
+      "lyrics.kugou.com",
+      "api.qishui.com",
+      "beta-luna.douyin.com",
+      "search.kuwo.cn",
+      "kuwo.cn",
+      "www.kuwo.cn",
+      "pd.musicapp.migu.cn",
+      "app.c.nf.migu.cn",
+      "c.musicapp.migu.cn",
+      "d.musicapp.migu.cn",
+      "auth.deezer.com",
+      "pipe.deezer.com",
+      "api.deezer.com",
+      "lrclib.net",
+      "edge.microsoft.com",
+      "translate.googleapis.com",
+      "api.mymemory.translated.net"
+    ],
+    "process": [
+      "bin/amhelper",
+      "bin/amhelper-macos-x64",
+      "bin/amhelper.exe",
+      "bin/amhelper-linux-x64",
+      "bin/amlocal",
+      "bin/amlocal-macos-x64",
+      "bin/amlocal.exe",
+      "bin/amlocal-linux-x64",
+      "bin/amtranslate",
+      "bin/amtranslate-macos-x64",
+      "/bin/chmod"
+    ]
+  },
+  "settings": [
+    {
+      "key": "listeningHistory",
+      "label": "Sync listening history",
+      "type": "boolean",
+      "help": "Send qualified listens from this Apple Music source to Apple. Available in YesPlayMusic 3.1 and later."
+    },
+    {
+      "key": "storefront",
+      "label": "Search storefront",
+      "help": "Use your account’s storefront by default. Pasted links use their own storefront first.",
+      "type": "select",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Follow Apple Music account"
+        },
+        {
+          "value": "US",
+          "label": "United States"
+        },
+        {
+          "value": "CN",
+          "label": "China mainland"
+        },
+        {
+          "value": "TW",
+          "label": "Taiwan"
+        },
+        {
+          "value": "HK",
+          "label": "Hong Kong"
+        },
+        {
+          "value": "JP",
+          "label": "Japan"
+        },
+        {
+          "value": "GB",
+          "label": "United Kingdom"
+        },
+        {
+          "value": "CA",
+          "label": "Canada"
+        },
+        {
+          "value": "AU",
+          "label": "Australia"
+        },
+        {
+          "value": "SG",
+          "label": "Singapore"
+        },
+        {
+          "value": "KR",
+          "label": "South Korea"
+        },
+        {
+          "value": "DE",
+          "label": "Germany"
+        },
+        {
+          "value": "FR",
+          "label": "France"
+        }
+      ]
+    },
+    {
+      "key": "mediaUserToken",
+      "label": "Media User Token",
+      "type": "text",
+      "help": "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window."
+    },
+    {
+      "key": "audioPolicy",
+      "type": "select",
+      "label": "Playback quality",
+      "default": "original",
+      "help": "Prefer verified local ALAC and personal uploads. Without a match, catalog playback uses AAC unless ALAC only is selected.",
+      "options": [
+        {
+          "value": "original",
+          "label": "Default (AAC)"
+        },
+        {
+          "value": "prefer",
+          "label": "Prefer ALAC"
+        },
+        {
+          "value": "strict",
+          "label": "ALAC only"
+        }
+      ]
+    },
+    {
+      "key": "alacDirectory",
+      "label": "Local ALAC folder",
+      "type": "text",
+      "help": "Absolute folder path. Name each ALAC file with its Apple song ID, for example 123456.m4a. Applies to Prefer ALAC and ALAC only."
+    },
+    {
+      "key": "lyricsMode",
+      "label": "Lyrics matching mode",
+      "type": "select",
+      "default": "smart",
+      "help": "Prefer Apple official lyrics & timing; fill missing lyrics/translations from AMLL, NetEase, QQ, Kugou, Soda, Kuwo, Migu, Deezer, and LRCLIB.",
+      "options": [
+        {
+          "value": "smart",
+          "label": "Smart (Auto)"
+        },
+        {
+          "value": "apple-only",
+          "label": "Official only"
+        },
+        {
+          "value": "priority",
+          "label": "Priority order"
+        }
+      ]
+    },
+    {
+      "key": "lyricsTranslationLang",
+      "label": "Lyrics translation language",
+      "type": "select",
+      "default": "auto",
+      "help": "Target language for matching community lyrics translations and optional machine translation.",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Auto"
+        },
+        {
+          "value": "zh",
+          "label": "Simplified Chinese"
+        },
+        {
+          "value": "zh-Hant",
+          "label": "Traditional Chinese"
+        },
+        {
+          "value": "en",
+          "label": "English"
+        },
+        {
+          "value": "ja",
+          "label": "日本語"
+        },
+        {
+          "value": "ko",
+          "label": "한국어"
+        },
+        {
+          "value": "es",
+          "label": "Español"
+        },
+        {
+          "value": "fr",
+          "label": "Français"
+        },
+        {
+          "value": "de",
+          "label": "Deutsch"
+        },
+        {
+          "value": "pt",
+          "label": "Português"
+        },
+        {
+          "value": "it",
+          "label": "Italiano"
+        },
+        {
+          "value": "ru",
+          "label": "Русский"
+        },
+        {
+          "value": "ar",
+          "label": "العربية"
+        },
+        {
+          "value": "vi",
+          "label": "Tiếng Việt"
+        },
+        {
+          "value": "th",
+          "label": "ไทย"
+        },
+        {
+          "value": "id",
+          "label": "Bahasa Indonesia"
+        },
+        {
+          "value": "nl",
+          "label": "Nederlands"
+        },
+        {
+          "value": "pl",
+          "label": "Polski"
+        },
+        {
+          "value": "tr",
+          "label": "Türkçe"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ]
+    },
+    {
+      "key": "lyricsAutoTranslate",
+      "label": "Auto-translate fallback",
+      "type": "select",
+      "default": "auto",
+      "help": "When official and community translations are missing: Local + Web tries macOS offline first, then Microsoft/Google/MyMemory.",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Local + Web"
+        },
+        {
+          "value": "local",
+          "label": "Local only"
+        },
+        {
+          "value": "online",
+          "label": "Web only"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ]
+    },
+    {
+      "key": "lyricsSourceTag",
+      "label": "Lyrics source label",
+      "type": "select",
+      "default": "on",
+      "help": "Show the lyrics platform and translation source on the first line.",
+      "options": [
+        {
+          "value": "on",
+          "label": "Show"
+        },
+        {
+          "value": "off",
+          "label": "Hide"
+        }
+      ]
+    },
+    {
+      "key": "lyricsChineseVariant",
+      "label": "Chinese script conversion",
+      "type": "select",
+      "default": "off",
+      "help": "Convert Chinese characters in returned lyrics and translations using OpenCC tables.",
+      "options": [
+        {
+          "value": "off",
+          "label": "Do not convert"
+        },
+        {
+          "value": "simplified",
+          "label": "Simplified"
+        },
+        {
+          "value": "traditional",
+          "label": "Traditional"
+        }
+      ]
+    },
+    {
+      "key": "japaneseOriginalTitle",
+      "label": "Japanese track title restoration",
+      "type": "select",
+      "default": "off",
+      "help": "Outside Apple Music Japan, restore romanized Japanese titles via Japan ISRC lookup (Japanese audio only).",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "jp",
+          "label": "Japan title"
+        }
+      ]
+    }
+  ]
+}
