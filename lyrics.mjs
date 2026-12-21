@@ -4,6 +4,8 @@
 //   ISRC origin-title & lyric-snippet fallback, Han variant conversion, and on-device + online
 //   machine translation ported from Yudaotor/lyrimuse (GPL-3.0).
 
+import { roundHadNetworkError } from "./net-guard.mjs";
+import { cancelOtherSongs, selectAI, translateAI, resetAI } from "./lyrics-ai.mjs";
 import { accountStorefront, hasSession, onSessionReset, personalClient, publicCatalog } from "./account.mjs";
 import { catalogStorefront, equivalentSongs } from "./catalog.mjs";
 import { resetJapaneseTitleCache } from "./jp-titles.mjs";
@@ -47,6 +49,7 @@ import {
   usableValueAdd,
 } from "./lyrics-match.mjs";
 import {
+  extractTranslatableWork,
   canHedgeOnDeviceTranslate,
   fetchAMLLCandidate,
   fetchDeezerCandidate,
@@ -80,7 +83,31 @@ const MAX_ORIGIN_CACHE = 400;
 const inflightLyrics = new Map();
 const originMetaCache = new Map();
 
+
+const sourceId = "jdxb.apple-music";
+function statusLine(key) {
+  return { lines: [{start:0, text:t(key)}] };
+}
+
+async function isCurrentSong(id) {
+  try {
+    const {track} = await host.player.current();
+    return track?.source === sourceId && String(track.id) === id;
+  } catch { return false; }
+}
+
+export function playback({track} = {}) {
+  cancelOtherSongs(track?.source === sourceId ? String(track.id) : "");
+}
+
+// Queue eviction as soon as prefetch finishes. Waiting for playback can be too late:
+// the host may already have read the cached machine translation by then.
+function expirePrefetch(id) {
+  host.cache?.invalidate?.("lyrics/" + id);
+}
+
 onSessionReset(() => {
+  resetAI();
   clearTrackMetaCache();
   resetProviderState();
   resetLyricsCache({ clearDisk: false });
@@ -198,6 +225,9 @@ const SOURCE_LABELS = {
   edge: "Microsoft Translate",
   google: "Google Translate",
   mymemory: "MyMemory Translate",
+  deepseek: "DeepSeek Flash",
+  gpt: "GPT-5.4 mini",
+  glm: "GLM-4-9B-0414",
 };
 
 function formatSingleSource(code) {
@@ -571,6 +601,7 @@ async function resolveOriginCatalogMeta({ meta, appleId = "", baseLrc = "", allo
 // ============================================================================
 
 async function collectProvidersEarly(providerFactories, {
+  outcome,
   meta = null,
   appleParsed = null,
   targetLang = "",
@@ -700,6 +731,7 @@ async function collectProvidersEarly(providerFactories, {
       remaining--;
       if (entry.canTranslate) remainingTranslators--;
       if (remaining <= 0) {
+        if (outcome) outcome.complete = !outcome.failed && !roundHadNetworkError(roundAbort?.signal);
         finish();
         return;
       }
@@ -723,6 +755,7 @@ async function collectProvidersEarly(providerFactories, {
             onProviderDone(entry);
           },
           () => {
+            if (outcome) outcome.failed = true;
             onProviderDone(entry);
           },
         );
@@ -731,6 +764,7 @@ async function collectProvidersEarly(providerFactories, {
 }
 
 async function fetchThirdPartyCandidates(meta, {
+  outcome,
   appleId = "",
   originAppleId = "",
   appleParsed = null,
@@ -796,6 +830,7 @@ async function fetchThirdPartyCandidates(meta, {
     }
 
     return collectProvidersEarly(factories, {
+      outcome,
       meta,
       appleParsed,
       targetLang,
@@ -1100,7 +1135,12 @@ function findBestPartialCandidate(picked, { appleParsed, targetLang, sourceLang 
   return best;
 }
 
+function aiCacheMode(translateMode, ai) {
+  return ai ? translateMode + "|ai-v1:" + ai.model : translateMode;
+}
+
 async function resolveMultiSourceLines({
+  ai,
   meta,
   appleParsed = null,
   appleId = "",
@@ -1110,6 +1150,7 @@ async function resolveMultiSourceLines({
   translateMode,
   check,
 }) {
+  const outcome = {complete:false, failed:false};
   const totalDeadlineAt = Date.now() + LYRICS_TOTAL_BUDGET_MS;
   const remainingBudget = () => Math.max(0, totalDeadlineAt - Date.now());
   const sourceLang = meta?.audioLocale || "";
@@ -1135,6 +1176,7 @@ async function resolveMultiSourceLines({
   );
   // Never spawn on-device amtranslate hedge when user chose "online" (Web only) or "off".
   const canHedge = Boolean(
+    !ai &&
     mode !== "apple-only" &&
     appleNeedsTr &&
     appleTrCov.tier === "none" &&
@@ -1272,6 +1314,7 @@ async function resolveMultiSourceLines({
       const round1Budget = Math.min(ROUND1_HARD_DEADLINE_MS, remainingBudget());
       if (round1Budget >= 200) {
         const thirdParty = await fetchThirdPartyCandidates(searchMeta, {
+          outcome,
           appleId,
           originAppleId,
           appleParsed,
@@ -1397,7 +1440,7 @@ async function resolveMultiSourceLines({
     if (!stillNeedsTranslation) {
       cancelHedge();
       cancelPartial();
-      return { lines: chosenLines, lyricSource, translationSource };
+      return { lines: chosenLines, lyricSource, translationSource, completeMiss: !chosenLines.length && outcome.complete };
     }
 
     // Priority 2 (after all full community sources failed, strictly BEFORE full machine translation):
@@ -1487,22 +1530,43 @@ async function resolveMultiSourceLines({
       }
     }
     const translateBudget = Math.min(TRANSLATE_TOTAL_BUDGET_MS, remainingBudget());
-    if (translateBudget >= 300 || hedgeResult) {
+    const deadlineAt = Date.now() + Math.max(0, translateBudget);
+    let aiUsed = false;
+    let cacheable = true;
+    // Only this branch has no usable platform translation. Keep partialChoice above AI-free.
+    if (ai && chosenCov.tier === "none" && chosenCov.semanticTier !== "partial") {
+      const ensureCurrent = () => {
+        check?.();
+        if (!ai.current() || resolveLyricsMode() !== mode || resolveAutoTranslateMode() !== translateMode ||
+            resolveTargetTranslationLang() !== targetLang) throw new Error("Lyrics settings changed");
+      };
+      ensureCurrent();
+      const work = extractTranslatableWork(chosenLines, targetLang, {sourceLang});
+      const end = Math.min(Date.now()+2500, deadlineAt-2500);
+      const result = await translateAI(ai, work.uniqueTexts, targetLang, end, ensureCurrent);
+      ensureCurrent();
+      cacheable = result.every(Boolean);
+      for (let i=0; i<work.workIndices.length; i++) {
+        const value = result[work.workToUnique[i]];
+        if (!value) continue;
+        const pos = work.workIndices[i];
+        chosenLines[pos] = {...chosenLines[pos], translation:value};
+        aiUsed = true;
+      }
+      if (aiUsed) translationSource = ai.id;
+      if (aiUsed && cacheable) return {lines:chosenLines,lyricSource,translationSource};
+    }
+    if (deadlineAt-Date.now() >= 300 || hedgeResult) {
       const mt = await machineTranslateStructuredLines(chosenLines, targetLang, {
-        mode: translateMode,
-        deadlineAt: Date.now() + Math.max(0, translateBudget),
-        hedgeResult,
-        partialFill: false,
-        sourceLang,
+        mode: translateMode, deadlineAt, hedgeResult, partialFill: aiUsed, sourceLang,
       }).catch(() => ({ lines: chosenLines, providers: [] }));
       check?.();
       if (mt?.providers?.length) {
         chosenLines = mt.lines;
-        translationSource = mt.providers.join("+");
+        translationSource = [translationSource,...mt.providers].filter(Boolean).join("+");
       }
     }
-
-    return { lines: chosenLines, lyricSource, translationSource };
+    return { lines: chosenLines, lyricSource, translationSource, cacheable, needsAI: true };
   } catch (err) {
     cancelHedge();
     cancelPartial();
@@ -1510,7 +1574,7 @@ async function resolveMultiSourceLines({
   }
 }
 
-async function runLyricsForId(id) {
+async function runLyricsForId(id, ai, deferred) {
   const mode = resolveLyricsMode();
   const targetLang = resolveTargetTranslationLang();
   const translateMode = resolveAutoTranslateMode();
@@ -1522,13 +1586,14 @@ async function runLyricsForId(id) {
   const sf = accountStorefront() || catalogStorefront();
   const cacheKey = lyricsCacheKey({
     kind: "id",
-    id: `${sf}:${id}`,
+    id: `${sf}:${id}${deferred ? "|deferred" : ""}`,
     mode,
     targetLang,
-    translateMode,
+    translateMode: aiCacheMode(translateMode, ai),
   });
   const cached = getCachedLyrics(cacheKey);
   if (cached?.lines?.length) {
+    if (deferred && cached.needsAI) expirePrefetch(id);
     const lines = finalizeLines(cached.lines, {
       chineseVariant,
       targetLang,
@@ -1542,7 +1607,7 @@ async function runLyricsForId(id) {
   // already reports Apple audioLocale === "zxx" (hasLyrics !== true) or explicit instrumental title).
   const cachedMeta = getCachedTrackMeta(id);
   const cachedInst = isInstrumentalTrack(cachedMeta, { allowAppleOfficialLyrics: true });
-  if (cachedInst.instrumental) return {};
+  if (cachedInst.instrumental) return statusLine("Instrumental");
 
   const client = personalClient();
   const { language, params } = lyricsParams(targetLang);
@@ -1560,7 +1625,7 @@ async function runLyricsForId(id) {
 
   // If title claimed instrumental and Apple reported hasLyrics === true, only official Apple lyrics count;
   // when Apple returns none, skip all community providers & machine translation.
-  if (cachedInst.titleInstrumental && !appleParsed) return {};
+  if (cachedInst.titleInstrumental && !appleParsed) return statusLine("Instrumental");
 
   const sourceLangHint = cachedMeta?.audioLocale || "";
   const appleHasTr = Boolean(
@@ -1580,7 +1645,10 @@ async function runLyricsForId(id) {
     const translationSource = raw.length && appleHasTr ? "apple" : "";
     if (raw.length) putCachedLyrics(cacheKey, { lines: raw, lyricSource, translationSource });
     const lines = finalizeLines(raw, { chineseVariant, targetLang, lyricSource, translationSource });
-    return lines.length ? { lines } : {};
+    if (lines.length) return { lines };
+    const meta = cachedMeta ?? await resolveTrackMeta(resolvedAppleId, client);
+    client.check();
+    return statusLine(isInstrumentalTrack(meta).instrumental ? "Instrumental" : "No lyrics available");
   }
   if (mode === "smart" && appleParsed && appleSatisfiesRequest(appleParsed, targetLang, sourceLangHint)) {
     const lyricSource = "apple";
@@ -1594,7 +1662,7 @@ async function runLyricsForId(id) {
   // Cold-start instrumental guard: if Apple returned no lyrics and freshly fetched track metadata
   // reports audioLocale === "zxx" (hasLyrics !== true) or an instrumental title, skip all 9 sources & MT.
   if (!appleParsed && meta && isInstrumentalTrack(meta).instrumental) {
-    return {};
+    return statusLine("Instrumental");
   }
   if (!meta) {
     const raw = cleanAppleLines;
@@ -1606,6 +1674,7 @@ async function runLyricsForId(id) {
   }
 
   const result = await resolveMultiSourceLines({
+    ai,
     meta,
     appleParsed,
     appleId: resolvedAppleId,
@@ -1615,22 +1684,32 @@ async function runLyricsForId(id) {
     translateMode,
     check: () => client.check(),
   });
-  if (result.lines.length) putCachedLyrics(cacheKey, result);
+  if (ai && !ai.current()) throw new Error("Lyrics settings changed");
+  if (result.lines.length && result.cacheable !== false) putCachedLyrics(cacheKey, result);
   const lines = finalizeLines(result.lines, {
     chineseVariant,
     targetLang,
     lyricSource: result.lyricSource,
     translationSource: result.translationSource,
   });
+  if (deferred && result.needsAI) expirePrefetch(id);
+  if (!lines.length && result.completeMiss) return statusLine("No lyrics available");
   return lines.length ? { lines } : {};
 }
 
 export async function lyrics({ id } = {}) {
   const key = String(id ?? "").trim();
-  if (!key) return {};
-  const inflightKey = `id|${key}|${resolveLyricsMode()}|${resolveTargetTranslationLang()}|${resolveAutoTranslateMode()}|${resolveChineseVariant()}|${readSetting("lyricsSourceTag")}`;
+  if (!key || !hasSession()) return {};
+  let ai = selectAI(resolveLyricsMode(), resolveAutoTranslateMode(), resolveTargetTranslationLang());
+  let deferred = false;
+  if (ai && readSetting("disableAiLyricsPrefetch") === "true") {
+    const allowed = () => isCurrentSong(key);
+    if (await allowed()) ai = {...ai, allowed, songId:key};
+    else { ai = null; deferred = true; }
+  }
+  const inflightKey = `id|${deferred}|${key}|${resolveLyricsMode()}|${resolveTargetTranslationLang()}|${aiCacheMode(resolveAutoTranslateMode(),ai)}|${resolveChineseVariant()}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
-  const job = runLyricsForId(key).finally(() => {
+  const job = runLyricsForId(key, ai, deferred).finally(() => {
     if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
   });
   inflightLyrics.set(inflightKey, job);
@@ -1768,7 +1847,7 @@ async function lookupAppleOfficial(query, targetLang = null) {
   return { parsed, songId, songMeta };
 }
 
-async function runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey }) {
+async function runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai }) {
   // Explicit instrumental title/album short-circuit (0 network requests).
   if (isInstrumentalTrack(query).instrumental) return null;
 
@@ -1835,6 +1914,7 @@ async function runLookupLyrics(query, { mode, targetLang, translateMode, chinese
     : query;
 
   const result = await resolveMultiSourceLines({
+    ai,
     meta: enrichedQuery,
     appleParsed,
     appleId,
@@ -1844,7 +1924,8 @@ async function runLookupLyrics(query, { mode, targetLang, translateMode, chinese
     translateMode,
     check,
   });
-  if (result.lines.length) putCachedLyrics(cacheKey, result);
+  if (ai && !ai.current()) throw new Error("Lyrics settings changed");
+  if (result.lines.length && result.cacheable !== false) putCachedLyrics(cacheKey, result);
   const lines = finalizeLines(result.lines, {
     chineseVariant,
     targetLang,
@@ -1863,6 +1944,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
   const mode = resolveLyricsMode();
   const targetLang = resolveTargetTranslationLang();
   const translateMode = resolveAutoTranslateMode();
+  const ai = selectAI(mode, translateMode, targetLang);
   const chineseVariant = resolveChineseVariant();
 
   if (mode === "apple-only" && !hasSession()) return null;
@@ -1882,7 +1964,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
     duration: query.duration,
     mode,
     targetLang,
-    translateMode,
+    translateMode: aiCacheMode(translateMode, ai),
   });
   const cached = getCachedLyrics(cacheKey);
   if (cached?.lines?.length) {
@@ -1897,7 +1979,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
 
   const inflightKey = `${cacheKey}|${chineseVariant}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
-  const job = runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey }).finally(() => {
+  const job = runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai }).finally(() => {
     if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
   });
   inflightLyrics.set(inflightKey, job);

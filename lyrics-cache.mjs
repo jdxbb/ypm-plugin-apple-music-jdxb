@@ -40,6 +40,7 @@ function loadDiskOnce() {
       if (!entry?.k || !Array.isArray(entry.lines) || !entry.lines.length) continue;
       if (now - (Number(entry.at) || 0) > ENTRY_TTL_MS) continue;
       memCache.set(entry.k, {
+        needsAI: Boolean(entry.ai),
         lines: entry.lines,
         lyricSource: String(entry.ls ?? ""),
         translationSource: String(entry.ts ?? ""),
@@ -68,6 +69,7 @@ function persistDisk() {
       entries: all.map(([k, v]) => ({
         k,
         at: v.at,
+        ...(v.needsAI ? {ai:true} : {}),
         ls: v.lyricSource || "",
         ts: v.translationSource || "",
         lines: v.lines,
@@ -108,6 +110,7 @@ export function getCachedLyrics(key) {
   memCache.delete(key);
   memCache.set(key, entry);
   return {
+    ...(entry.needsAI ? {needsAI:true} : {}),
     lines: entry.lines,
     lyricSource: entry.lyricSource || "",
     translationSource: entry.translationSource || "",
@@ -121,7 +124,7 @@ export function putCachedLyrics(key, value) {
   const translationSource = Array.isArray(value) ? "" : String(value?.translationSource ?? "");
   loadDiskOnce();
   if (memCache.has(key)) memCache.delete(key);
-  memCache.set(key, { lines, lyricSource, translationSource, at: Date.now() });
+  memCache.set(key, { lines, needsAI:Boolean(value.needsAI), lyricSource, translationSource, at: Date.now() });
   trimMemory();
   persistDisk();
 }

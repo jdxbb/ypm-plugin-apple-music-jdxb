@@ -1,6 +1,6 @@
 import { error, hasSession, personalClient, publicCatalog, onSessionReset } from "./account.mjs";
 import { equivalentSongs, parseCatalogId } from "./catalog.mjs";
-import { localizeJapaneseAlbumTitle, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
+import { restoreReleaseNames, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { artworkUrl, isCatalogSong, toItem, toTrack, toTracks } from "./models.mjs";
 import { allPages, pageOffset, visiblePages } from "./pagination.mjs";
 
@@ -203,7 +203,7 @@ async function collection(group, value) {
   }
   await localizeJapaneseTrackTitles(tracks, storefront);
   if (group === "albums") {
-    localizeJapaneseAlbumTitle(item, tracks, storefront);
+    await restoreReleaseNames([{item,attrs:resource.attributes ?? {}}],tracks,storefront,true);
   }
   return { item, tracks };
 }
@@ -313,14 +313,31 @@ export async function artist({ id }) {
     paginateArtistView(getView, views["full-albums"], { maxItems: 50, timeoutMs: 4000 }),
     paginateArtistView(getView, views.singles, { maxItems: 50, timeoutMs: 4000 }),
   ]);
-  const albums = [...fullAlbums, ...singles];
+  const releases = new Map();
+  for (const [entries, singleView] of [[fullAlbums,false],[singles,true]]) {
+    for (const entry of entries) {
+      const attrs = entry.attributes ?? {};
+      const item = toItem(entry, storefront);
+      const row = releases.get(item.id) ?? {item, attrs, priority:0};
+      const suffix = /\s+-\s+(EP|Single)\s*$/i.exec(attrs.name)?.[1].toLowerCase();
+      const kind = suffix || item.kind || (singleView ? "single" : "");
+      const priority = !kind ? 0 : kind === "ep" ? 4 :
+        (suffix || item.kind === "single" || attrs.isSingle) ? 3 : item.kind ? 2 : 1;
+      if (priority > row.priority) {
+        row.item.kind = kind;
+        row.priority = priority;
+      }
+      releases.set(item.id,row);
+    }
+  }
   const tracks = toTracks(views["top-songs"]?.data, storefront, 1200);
   await localizeJapaneseTrackTitles(tracks, storefront);
+  await restoreReleaseNames([...releases.values()], tracks, storefront);
   return {
     artist: toItem(item, storefront, 1600),
     related: (views["similar-artists"]?.data ?? []).map((resource) => toItem(resource, storefront)),
     tracks,
-    albums: [...new Map(albums.map((entry) => [entry.id, toItem(entry, storefront)])).values()],
+    albums: [...releases.values()].map(row => row.item),
   };
 }
 

@@ -2990,7 +2990,7 @@ function stampInSkipList(startMs, skipStamps, slackMs = 150) {
   return false;
 }
 
-function extractTranslatableWork(lines, targetLang, { partialFill = false, skipStamps = null, sourceLang = "" } = {}) {
+export function extractTranslatableWork(lines, targetLang, { partialFill = false, skipStamps = null, sourceLang = "" } = {}) {
   const pseudoLrc = lines.map((l) => `${formatLRCTime(l.start)}${l.text}`).join("\n");
   const speakers = lyricSpeakerLabels(pseudoLrc);
   const effectiveSource = inferLyricsSourceLang(pseudoLrc, sourceLang);

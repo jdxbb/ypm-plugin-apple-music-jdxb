@@ -52,15 +52,15 @@ const network = [
   "lrclib.net",
   "edge.microsoft.com",
   "translate.googleapis.com",
-  "api.mymemory.translated.net"
+  "api.mymemory.translated.net", "api.deepseek.com", "api.openai.com", "api.siliconflow.cn"
 ];
 
 export function verifyPermissions(permissions) {
   const programs = ["bin/amhelper","bin/amhelper-macos-x64","bin/amhelper.exe","bin/amhelper-linux-x64"];
   if (!isDeepStrictEqual(permissions.process, [...programs, ...programs.map(p => p.replace("amhelper","amlocal")),
       "bin/amtranslate", "bin/amtranslate-macos-x64", "/bin/chmod"]) ||
-      !isDeepStrictEqual(Object.keys(permissions).sort(), ["network","process"]) ||
-      !isDeepStrictEqual(permissions.network, network)) throw Error("Unexpected release permissions");
+      !isDeepStrictEqual(Object.keys(permissions).sort(), ["network","player","process"]) ||
+      !isDeepStrictEqual(permissions.player, ["state"]) || !isDeepStrictEqual(permissions.network, network)) throw Error("Unexpected release permissions");
 }
 
 export function verifyBuild(saved, current) {
@@ -111,7 +111,18 @@ export async function buildLocal() {
   }
 }
 
-export async function releaseInputs(payload) {
+export async function releaseInputs(payload,mode) {
+  if (mode === "--baseline-014") {
+    const archive = join(root,"dist/jdxb.apple-music-0.1.14.zip");
+    const sha256 = await digest(archive);
+    if (sha256 !== "399bd43f39af1613c0e66feace896b2f7a578e5c12cb42bdadf9562bfe842efe") throw Error("Invalid baseline");
+    const paths = [...targetFiles,"bin/amhelper","bin/amhelper.exe","bin/amhelper-linux-x64","bin/amhelper-macos-x64","mygo-playback.mjs"];
+    for (const path of paths) {
+      const bytes = execFileSync("unzip",["-p",archive,path],{maxBuffer:16*1024*1024});
+      if (!bytes.equals(await readFile(join(payload,path)))) throw Error("Baseline mismatch: " + path);
+    }
+    return {baseline:sha256,artifacts:await hashes(payload,paths),manifestSha256:await digest(join(payload,"plugin.json"))};
+  }
   const saved = JSON.parse(await readFile(receipt,"utf8"));
   verifyBuild(saved, {sources:await hashes(root,inputs),targets:await hashes(payload,targetFiles)});
   const upstream = ["bin/amhelper","bin/amhelper.exe","bin/amhelper-linux-x64","bin/amhelper-macos-x64"];

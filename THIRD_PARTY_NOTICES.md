@@ -171,3 +171,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use these files except in compliance with the License.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 ````
+
+## 0.1.15 开发包 · 2026-12-22
+
+jdxb 增加可选的 DeepSeek、OpenAI、硅基流动歌词翻译客户端、设置及缓存隔离。使用 HTTPS 接口，未嵌入模型、密钥或第三方 SDK。保留原有助手、许可及归属。

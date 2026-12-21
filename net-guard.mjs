@@ -182,6 +182,13 @@ function acquireLyricsFetchSlot(signal, followup = false) {
   });
 }
 
+// Some providers absorb fetch errors when trying mirrors. Track failures per search,
+// without retaining requests or sharing an error flag between concurrent songs.
+const failedRounds = new WeakSet();
+export function roundHadNetworkError(signal) {
+  return failedRounds.has(signal);
+}
+
 export async function lyricsFetch(url, options = {}) {
   const {
     timeoutMs = 0,
@@ -199,10 +206,14 @@ export async function lyricsFetch(url, options = {}) {
       ...fetchInit,
       signal: scoped.signal,
     });
+    if (outerSignal && resp && !resp.ok && resp.status !== 404) failedRounds.add(outerSignal);
     if (resp && !resp.ok && !keepErrorBody) {
       drainResponse(resp);
     }
     return resp;
+  } catch (err) {
+    if (outerSignal) failedRounds.add(outerSignal);
+    throw err;
   } finally {
     scoped.cleanup();
     if (acquired) {

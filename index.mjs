@@ -10,6 +10,7 @@ export { search, similar, suggest } from "./catalog.mjs";
 export { browse, home, hotSearches, recent, station } from "./browse.mjs";
 export { dislike, liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
 export { lookupLyrics, lyrics } from "./lyrics.mjs";
+export { playback } from "./lyrics.mjs";
 export { scrobble } from "./activity.mjs";
 export { stream } from "./playback.mjs";
 

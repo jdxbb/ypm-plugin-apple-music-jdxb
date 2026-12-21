@@ -5,6 +5,7 @@
 // - Concurrency: 6 (0 rate-limits across 278 requests; 100-song 4x25 P50=707ms, max=1223ms)
 // - Soft timeout: 1800ms (N=100 cold lookup 100.0% survival; partial batch commit on timeout)
 
+import { toTracks } from "./models.mjs";
 import { publicCatalog } from "./apple-api.mjs";
 import { addTrackAltTitle, getCachedTrackMeta } from "./lyrics-meta.mjs";
 
@@ -128,6 +129,7 @@ function putCachedEntry(isrc, name, album, now) {
 
 export function resetJapaneseTitleCache({ clearDisk = false } = {}) {
   memCache.clear();
+  releaseNames.clear();
   diskLoaded = false;
   if (clearDisk && typeof host?.files?.remove === "function") {
     for (const file of [CACHE_FILE, ...LEGACY_CACHE_FILES]) {
@@ -358,4 +360,81 @@ export async function localizeBrowseJapaneseTitles(page, storefront = "") {
     await localizeJapaneseTrackTitles(allTracks, storefront);
   }
   return page;
+}
+
+// Album IDs can differ across storefronts. Only carry the title across a verified release match.
+const releaseNames = new Map();
+function releaseKey(item, attrs) {
+  return JSON.stringify([item.id, attrs.upc, attrs.releaseDate, attrs.trackCount]);
+}
+
+export async function restoreReleaseNames(rows, tracks, storefront, detail = false) {
+  if (storefront === "jp" || !isJapaneseTitleRestoreEnabled()) return;
+  const japanese = tracks.some(track => isEligibleJapaneseRestoreMeta(getCachedTrackMeta(track.id))) ||
+    rows.some(({item}) => /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(item.name));
+  const pending = new Set();
+  for (const {item, attrs} of rows) {
+    const code = String(attrs.upc ?? "");
+    if (japanese && !HAS_CJK_OR_KANA_RE.test(item.name) && /^\d{8,14}$/.test(code) &&
+        !releaseNames.has(releaseKey(item, attrs))) pending.add(code);
+  }
+  const matches = new Map();
+  // Reuse the existing JP catalog limit and deadline, with at most two requests per page.
+  const codes = [...pending].slice(0, 2 * JP_TITLE_BATCH_SIZE);
+  const jobs = [];
+  for (let i=0; i<codes.length; i+=JP_TITLE_BATCH_SIZE) {
+    const batch = codes.slice(i,i+JP_TITLE_BATCH_SIZE);
+    const query = encodeURIComponent(batch.join(","));
+    jobs.push(publicCatalog(`/v1/catalog/jp/albums?filter%5Bupc%5D=${query}&l=ja`, {
+      signal:timeoutSignal(JP_TITLE_TIMEOUT_MS),
+    }).then(body => {
+      for (const resource of body?.data ?? []) {
+        const a = resource?.attributes;
+        if (resource?.type !== "albums" || !batch.includes(a?.upc)) continue;
+        matches.set(a.upc, matches.has(a.upc) ? null : a);
+      }
+    }).catch(()=>{}));
+  }
+  await Promise.all(jobs);
+  // Artist views can omit UPC or use a different release from the Japanese store.
+  // Limit cold fallback to the first three unmatched full albums in one catalog call.
+  const byAlbum = new Map();
+  if (japanese && !detail) {
+    const ids = rows.filter(({item,attrs}) =>
+      !item.kind || item.kind === "album"
+    ).filter(({item,attrs}) => !matches.has(attrs.upc) &&
+      !releaseNames.has(releaseKey(item, attrs)) && !HAS_CJK_OR_KANA_RE.test(item.name))
+      .map(({item}) => item.id.split(":")[1]).filter(id => /^\d+$/.test(id)).slice(0,3);
+    if (ids.length) {
+      const body = await publicCatalog(`/v1/catalog/${storefront}/albums?ids=${ids.join(",")}&include=tracks`,
+        {signal:timeoutSignal(JP_TITLE_TIMEOUT_MS)}).catch(()=>null);
+      for (const album of body?.data ?? []) {
+        if (album.type !== "albums" || !ids.includes(album.id)) continue;
+        const songs = toTracks(album.relationships?.tracks?.data ?? [], storefront, 1200);
+        if (songs.length) byAlbum.set(storefront + ":" + album.id, songs);
+      }
+      await localizeJapaneseTrackTitles([...byAlbum.values()].flat(), storefront);
+    }
+  }
+  if (!isJapaneseTitleRestoreEnabled()) return;
+  for (const {item, attrs} of rows) {
+    if (!item.name || HAS_CJK_OR_KANA_RE.test(item.name)) continue;
+    const key = releaseKey(item, attrs);
+    const jp = matches.get(attrs.upc);
+    const original = item.name;
+    const sameRelease = jp && jp.artistName && jp.artistName === attrs.artistName &&
+      jp.trackCount && jp.trackCount === attrs.trackCount &&
+      (!jp.releaseDate || !attrs.releaseDate || jp.releaseDate === attrs.releaseDate);
+    const own = detail ? tracks : tracks.filter(track => track.album?.id === item.id);
+    const evidence = byAlbum.get(item.id) ?? own;
+    if (releaseNames.has(key)) item.name = releaseNames.get(key);
+    else if (sameRelease && HAS_CJK_OR_KANA_RE.test(jp.name)) item.name = jp.name;
+    else if (detail || (!matches.has(attrs.upc) && evidence.length >= 2 && !["single","ep"].includes(item.kind))) {
+      localizeJapaneseAlbumTitle(item, evidence, storefront);
+    }
+    if (item.name === original) continue;
+    if (releaseNames.size >= 500) releaseNames.delete(releaseNames.keys().next().value);
+    releaseNames.set(key,item.name);
+    for (const track of own) if (track.album) track.album.name = item.name;
+  }
 }

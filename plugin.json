@@ -1,7 +1,7 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.1.14",
+  "version": "0.1.16",
   "author": "jdxb",
   "icon": "icon.png",
   "minAppVersion": "3.2.0",
@@ -50,7 +50,10 @@
       "lrclib.net",
       "edge.microsoft.com",
       "translate.googleapis.com",
-      "api.mymemory.translated.net"
+      "api.mymemory.translated.net",
+      "api.deepseek.com",
+      "api.openai.com",
+      "api.siliconflow.cn"
     ],
     "process": [
       "bin/amhelper",
@@ -64,6 +67,9 @@
       "bin/amtranslate",
       "bin/amtranslate-macos-x64",
       "/bin/chmod"
+    ],
+    "player": [
+      "state"
     ]
   },
   "settings": [
@@ -281,7 +287,7 @@
       "label": "Auto-translate fallback",
       "type": "select",
       "default": "auto",
-      "help": "When official and community translations are missing: Local + Web tries macOS offline first, then Microsoft/Google/MyMemory.",
+      "help": "Without platform translations, the selected AI runs first. Machine translation fills gaps and handles failures. Local + Web uses macOS, Microsoft, Google, then MyMemory.",
       "options": [
         {
           "value": "auto",
@@ -300,6 +306,56 @@
           "label": "Off"
         }
       ]
+    },
+    {
+      "key": "lyricsAiModel",
+      "label": "AI translation model",
+      "type": "select",
+      "default": "off",
+      "help": "Requires Local + Web or Web only. Lyrics may be sent during prefetch and charges may apply. Fill in only the selected service’s key.",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "deepseek",
+          "label": "DeepSeek Flash (paid)"
+        },
+        {
+          "value": "gpt",
+          "label": "GPT-5.4 mini (paid)"
+        },
+        {
+          "value": "glm",
+          "label": "GLM-4 9B (free)"
+        }
+      ]
+    },
+    {
+      "key": "disableAiLyricsPrefetch",
+      "type": "boolean",
+      "default": true,
+      "label": "Disable AI translation during lyrics prefetch",
+      "help": "Checked by default to save tokens. Only AI translation waits for playback. Original lyrics, platform translations and machine translation still prefetch according to your settings. Uncheck to allow AI prefetch, which may incur charges."
+    },
+    {
+      "key": "deepseekApiKey",
+      "label": "DeepSeek API Key",
+      "type": "password",
+      "help": "Stored in local plugin settings. Used only for api.deepseek.com."
+    },
+    {
+      "key": "openaiApiKey",
+      "label": "OpenAI API Key",
+      "type": "password",
+      "help": "Stored in local plugin settings. Used only for api.openai.com."
+    },
+    {
+      "key": "siliconflowApiKey",
+      "label": "SiliconFlow API Key",
+      "type": "password",
+      "help": "GLM-4-9B-0414. Stored locally, only for api.siliconflow.cn."
     },
     {
       "key": "lyricsSourceTag",
