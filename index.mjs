@@ -3,8 +3,8 @@ import { accountStorefront, error, hasSession, publicCatalog } from "./account.m
 import { personalStation, songStation } from "./browse.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
-import { testConnection as accountConnection } from "./account.mjs";
-export { account, profile, signIn, signOut } from "./account.mjs";
+import { signIn as accountSignIn, signOut as accountSignOut, signInWithToken, testConnection as accountConnection } from "./account.mjs";
+export { account, profile } from "./account.mjs";
 export { album, artist, followedArtists, library, playlist, playlists } from "./library.mjs";
 export { addToPlaylist, createPlaylist, deletePlaylist, movePlaylistTrack, removeFromPlaylist, renamePlaylist } from "./playlists.mjs";
 export { search, similar, suggest } from "./catalog.mjs";
@@ -13,38 +13,100 @@ export { dislike, liked, isLiked, like, saveAlbum, savePlaylist } from "./favori
 export { lookupLyrics, lyrics } from "./lyrics.mjs";
 export { playback } from "./lyrics.mjs";
 export { scrobble } from "./activity.mjs";
-import { losslessStatus, stream } from "./playback.mjs";
+import { amdlLogout, amdlMediaToken, amdlSignIn, probeTier, resolvePolicy, stopAuthSidecar, stream } from "./playback.mjs";
 export { stream };
 
-/** 设置弹窗「测试连接」:账号连通性 + 在线无损(amdl)状态与登录引导。 */
+/**
+ * 设置弹窗「测试连接」:账号连通性 + **后台音质档位自检**(0.1.19 B1.5)。
+ * 档位自检不弹窗、不播放,只返回文字结果:用固定测试曲(《听见下雨的声音》)经 amdl resolve
+ * 快速探测当前所选档位实际到手的参数并判定是否匹配。
+ */
 export async function testConnection({ settings = {} } = {}) {
   const ok = await accountConnection({ settings });
-  let suffix;
+  let suffix = "";
   try {
-    const status = await losslessStatus();
-    if (status.amdlState === "ready") {
-      suffix = host.t(" Online lossless: amdl ready.");
-    } else if (status.amdlState === "login-required" && status.amdlUrl) {
-      // amdl 内置 Web 控制台完成 Apple ID + 两步验证(一次登录)
-      host.openURL(`${status.amdlUrl}/console/`);
-      suffix = host.t(
-        " Online lossless: amdl needs a sign-in; its console is now open in your browser.",
-      );
-    } else if (status.amdlState === "login-required") {
-      suffix = host.t(" Online lossless: amdl needs a sign-in. Open its console to sign in.");
-    } else {
-      suffix = host.t(" Online lossless: backend not running, so AAC playback is used.");
-    }
-  } catch (cause) {
-    if (cause?.code === "signIn") {
-      suffix = host.t(" Sign in to the plugin account to check online lossless.");
-    } else {
-      suffix = host.t(
-        " Online lossless: unavailable (allow the plugin to run programs to check its state).",
-      );
-    }
+    suffix = await tierReport(settings);
+  } catch {
+    // 档位自检失败不影响账号连通性结果
   }
   return ok + suffix;
+}
+
+async function tierReport(settings) {
+  const raw = typeof settings.audioPolicy === "string" && settings.audioPolicy !== ""
+    ? settings.audioPolicy
+    : host.setting("audioPolicy");
+  const mode = resolvePolicy(raw);
+  const label = mode === "hires"
+    ? host.t("Hi-Res Lossless (up to 192kHz)")
+    : mode === "lossless"
+      ? host.t("Lossless (up to 48kHz)")
+      : host.t("High Quality (AAC)");
+  const head = host.t(" Quality check:") + " " + label;
+  if (mode === "aac") {
+    return head + " — " + host.t("AAC tier does not use the lossless engine.");
+  }
+  try {
+    const p = await probeTier(mode);
+    if (p.code === 200) {
+      const kbps = p.rate ? `${Math.round(p.rate / 100) / 10}kHz` : "?";
+      const got = `${String(p.codec || "").toUpperCase()} ${kbps}/${p.bits || "?"}bit`;
+      const match = mode === "hires"
+        ? p.quality === "hires"
+        : p.quality === "lossless" && p.rate > 0 && p.rate <= 48000;
+      if (match) return head + " → " + got + " ✓";
+      const fb = p.fallback ? ` (fallback: ${p.fallback})` : "";
+      return head + " → " + got + fb + " ✗ " + host.t("does not match the selected tier");
+    }
+    if (p.code === 503 && String(p.message || "").startsWith("AMDL_LOGIN_REQUIRED")) {
+      return head + " ✗ " + host.t("amdl is not signed in.");
+    }
+    if (p.code === 503) {
+      return head + " ✗ " + host.t("amdl backend is unavailable.");
+    }
+    return head + " ✗ " + host.t("probe failed:") + " " + String(p.message || p.code || "");
+  } finally {
+    stopAuthSidecar();
+  }
+}
+
+/**
+ * 登录(0.1.19 一次登录):amdl 设备登录(极简登录页小弹窗)产出的 media-user-token
+ * 直接作为插件账号会话(source:"amdl")——一次登录同时得到账号会话与在线无损解密。
+ * 手工 mediaUserToken 设置优先走原路径;amdl 不可用/失败时回退原有网页账号登录。
+ */
+export async function signIn() {
+  const manual = String(host.setting("mediaUserToken") ?? "").trim();
+  if (!manual) {
+    try {
+      const result = await amdlSignIn();
+      if (result.action === "cancelled") {
+        throw error("signIn", "Apple Music sign-in was cancelled.");
+      }
+      if (result.action === "ready" || result.action === "signed-in") {
+        const token = await amdlMediaToken();
+        const account = await signInWithToken(token.token, { source: "amdl" });
+        if (account) return account;
+      }
+    } catch (cause) {
+      if (cause?.code === "signIn") throw cause;
+      // amdl 路径不可用 → 回退原有网页账号登录
+    } finally {
+      stopAuthSidecar();
+    }
+  }
+  return accountSignIn();
+}
+
+/** 退出登录:账号登出 + 联动登出 amdl + 停 auth sidecar。 */
+export async function signOut() {
+  accountSignOut();
+  try {
+    await amdlLogout();
+  } catch {
+    // 忽略:登出联动失败不阻塞插件登出
+  }
+  stopAuthSidecar();
 }
 
 const openAction = "open-apple-music";
@@ -87,7 +149,7 @@ function formatSongDetails(song) {
     rows.push(`${host.t("Rating")}: ${host.t(a.contentRating === "explicit" ? "Explicit" : "Clean")}`);
   }
   if (Array.isArray(a.audioVariants) && a.audioVariants.length) {
-    const labels = [...new Set(a.audioVariants.map((v) => variantLabels[v] ?? v))];
+    const labels = [...new Set(a.audioVariants.map((v) => host.t(variantLabels[v] ?? v)))];
     rows.push(`${host.t("Catalog formats (metadata only)")}: ${labels.join(", ")}`);
   }
   const label = albumAttr.recordLabel || "";

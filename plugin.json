@@ -1,11 +1,12 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "author": "jdxb",
+  "repository": "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
   "icon": "icon.png",
   "minAppVersion": "3.2.0",
-  "description": "Explore Apple Music, play songs and radio, browse your library, with 9-source lyrics & auto-translation, local ALAC support, and optional Japanese title restoration.",
+  "description": "Explore Apple Music: songs, radio, library, lossless & Hi-Res audio, 9-source lyrics & auto-translation.",
   "main": "index.mjs",
   "playback": "stream",
   "searchKinds": [
@@ -150,7 +151,7 @@
       "key": "audioPolicy",
       "type": "select",
       "label": "Playback quality",
-      "default": "lossless",
+      "default": "hires",
       "help": "Lossless falls back to AAC when unavailable.",
       "options": [
         {

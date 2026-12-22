@@ -129,6 +129,11 @@ async function developerToken(fresh = false, rejected = "") {
   return refreshDeveloperToken(rejected);
 }
 
+/** 供 sidecar(登录页「账号连接」检查)使用的开发者令牌;无缓存时现取。 */
+export async function currentDeveloperToken() {
+  return developerToken();
+}
+
 export function checkedApiPath(path) {
   const url = new URL(path, apiOrigin);
   if (

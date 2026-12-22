@@ -6,6 +6,26 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.1.19 打包与 amdl 补丁 / Packaging and amdl patch
+
+0.1.17–0.1.19 沿用 `package-release.mjs --baseline-014` 打包;本版构建摘要见
+[构建摘要 / Build manifest](jdxb.apple-music-0.1.19.zip.build.json)。
+
+0.1.19 随包分发的 `helper/amdl/amdl-darwin-arm64` 是基于 amdl v2.7.0
+(https://github.com/AMDL-Web/apple-music-downloader ,commit `40515b6`)的带补丁构建:应用
+`patches/amdl-media-user-token.patch`(在 `internal/api/server.go` 增加一条路由)并加入
+`internal/api/amdl-media-user-token.go`(新增只读端点 `GET /api/v1/amdl/media-user-token`)。构建(Go 1.27.5, `CGO_ENABLED=0`):
+
+```sh
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+  -ldflags "-s -w -X amdl/internal/buildinfo.Version=v2.7.0 -X amdl/internal/buildinfo.Commit=40515b6 -X amdl/internal/buildinfo.BuildDate=2026-12-21T18:57:48Z" \
+  -o amdl-darwin-arm64 ./apps/amdl
+```
+
+The bundled `helper/amdl/amdl-darwin-arm64` in 0.1.19 is a patched build of amdl v2.7.0 (commit
+`40515b6`): apply `patches/amdl-media-user-token.patch`, add `internal/api/amdl-media-user-token.go`,
+and build with the command above.
+
 ## 0.1.16 打包 / Packaging
 
 本版复用 0.1.14 的原生助手及播放模块。以下命令在仓库根目录运行，使用 Node.js 24、curl、zip 和 unzip，创建临时布局并校验基线。仅重打包，未重新编译原生助手。

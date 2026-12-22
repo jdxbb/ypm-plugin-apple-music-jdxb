@@ -1,4 +1,5 @@
 import { error, playbackClient, onSessionReset } from "./account.mjs";
+import { currentDeveloperToken } from "./apple-api.mjs";
 import { equivalentSongs } from "./catalog.mjs";
 import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
 
@@ -8,14 +9,16 @@ import { probeUpload } from "./alac.mjs";
 import { beginStream, drainResponse } from "./net-guard.mjs";
 
 function policy() {
-  const mode = host.setting("audioPolicy");
-  // 0.1.17 三档(苹果音乐官方档位):aac / lossless / hires。
-  // 兼容旧值:original→aac,prefer→lossless,strict→hires;未设置→lossless(新默认)。
+  return resolvePolicy(host.setting("audioPolicy"));
+}
+
+/** 档位归一:三档 aac/lossless/hires;兼容旧值(original→aac,prefer→lossless,strict→hires);未设置→hires(默认最高档) */
+export function resolvePolicy(mode) {
   if (mode === "aac" || mode === "lossless" || mode === "hires") return mode;
   if (mode === "prefer") return "lossless";
   if (mode === "strict") return "hires";
   if (mode === "original") return "aac";
-  return "lossless";
+  return "hires";
 }
 
 /** 档位 → 在线 ALAC 采样率上限(苹果音乐官方参数) */
@@ -123,6 +126,7 @@ function persistPlaybackCache(state) {
 
 export function resetPlayback() {
   stopLocal();
+  stopAuthSidecar();
   const previous = playback;
   playback = undefined;
   if (previous?.persistTimer !== undefined) clearTimeout(previous.persistTimer);
@@ -148,6 +152,7 @@ function helperProgram() {
 }
 
 function checkAccount(state) {
+  if (state.authOnly) return; // 登录/探测用的无会话 sidecar
   if (state.directory) {
     if (local !== state || state.directory !== host.setting("alacDirectory").trim())
       throw error("failed", "Quality changed. Please retry.");
@@ -193,6 +198,7 @@ async function startHelper(state, attempt, command, config) {
     const onExit = () => {
       if (state.helper === attempt) state.helper = undefined;
       if (state.alacHelper === attempt) state.alacHelper = undefined;
+      if (state.authOnly && authSidecar === attempt) authSidecar = undefined;
       return null;
     };
     const stopped = child.wait().then(onExit, onExit);
@@ -306,6 +312,70 @@ function alacHelperAttempt(state) {
   return state.alacHelper;
 }
 
+// ---- 无会话 sidecar(登录/档位自检用;不依赖账号会话,测完即停) ----
+let authSidecar = undefined;
+
+function authSidecarAttempt() {
+  if (!authSidecar) {
+    const state = { authOnly: true };
+    const helper = { state };
+    state.alacHelper = helper;
+    helper.ready = (async () => {
+      let developerToken = "";
+      try {
+        developerToken = await currentDeveloperToken();
+      } catch {
+        // 无开发者令牌时登录页的「账号连接」检查会报不可用;不影响档位自检
+      }
+      return startHelper(state, helper, "bin/amserver", {
+        cacheDir: `${host.dataDir}/amserver-cache`,
+        audioPolicy: policy(),
+        language: typeof host.language === "function" ? host.language() : "",
+        developerToken
+      });
+    })().catch((err) => {
+      if (authSidecar === helper) authSidecar = undefined;
+      throw err;
+    });
+    authSidecar = helper;
+  }
+  return authSidecar;
+}
+
+async function authBase() {
+  return authSidecarAttempt().ready;
+}
+
+export function stopAuthSidecar() {
+  const helper = authSidecar;
+  authSidecar = undefined;
+  try {
+    helper?.process?.kill();
+  } catch {
+    /* 已退出 */
+  }
+}
+
+/** B1.5 档位自检的固定测试曲:《听见下雨的声音》(周杰伦,944321451)——
+ *  实测有 Hi-Res 96kHz/24bit + 无损 48kHz/24bit + AAC 全档位。 */
+export const TIER_TEST_SONG = "944321451";
+
+/**
+ * 档位自检:只调 amdl resolve(不拉分段),返回实际到手参数:
+ * { code:200, codec, rate, bits, quality, requested, fallback } 或 { code, message }。
+ */
+export async function probeTier(mode, songId = TIER_TEST_SONG) {
+  const maxRate = losslessMaxRate(mode);
+  const base = await authBase();
+  const res = await fetch(`${base}/apple-music/amdl/probe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: songId, maxRate }),
+    signal: AbortSignal.timeout(12000)
+  });
+  return (await res.json().catch(() => null)) ?? { code: 502, message: "bad response" };
+}
+
 async function registerSongUrl(state, id, maxRate) {
   for (let attempt = 0; ; attempt++) {
     const helper = alacHelperAttempt(state);
@@ -327,7 +397,7 @@ async function registerSongUrl(state, id, maxRate) {
         const message = String(body?.message ?? "");
         if (message.startsWith("AMDL_LOGIN_REQUIRED")) {
           throw Object.assign(
-            error("setup", "Online lossless needs an amdl sign-in. Use the connection test in the plugin settings to open its console."),
+            error("setup", "Online lossless needs a sign-in. Use the plugin's Sign In button, then try again."),
             { amdlLogin: true }
           );
         }
@@ -396,6 +466,79 @@ export async function losslessStatus() {
     amdlUrl: body.amdlUrl ?? null,
     status: body.status
   };
+}
+
+/**
+ * 登录流程(插件 signIn)用:amdl 未登录时用宿主小登录窗(host.webSignIn)打开
+ * sidecar 极简登录页(等 amdl_login cookie),成功后刷新状态。
+ * 返回 { action: 'ready' | 'not-needed' | 'signed-in' | 'pending' | 'cancelled' | 'opened-browser', ... }
+ */
+/** 无会话 amdl 状态(signIn / testConnection 用;经 auth sidecar) */
+export async function amdlAuthStatus() {
+  const base = await authBase();
+  const r = await fetch(`${base}/apple-music/status`, { signal: AbortSignal.timeout(15000) });
+  const body = (await r.json().catch(() => null)) ?? {};
+  return { base, amdlState: body.amdlState ?? "down", amdlUrl: body.amdlUrl ?? null };
+}
+
+/**
+ * 登录用:amdl 未登录时用宿主小登录窗(host.webSignIn)打开 sidecar 极简登录页
+ * (等 amdl_login cookie),成功后刷新状态。不依赖账号会话(auth sidecar)。
+ */
+export async function amdlSignIn() {
+  const status = await amdlAuthStatus();
+  if (status.amdlState !== "login-required") {
+    return { ...status, action: status.amdlState === "ready" ? "ready" : "not-needed" };
+  }
+  const loginUrl = `${status.base}/login`;
+  const cookiesOf = status.base.replace(/\/[0-9a-f]{32}$/, "");
+  if (typeof host.webSignIn !== "function") {
+    host.openURL(loginUrl);
+    return { ...status, action: "opened-browser" };
+  }
+  try {
+    await host.webSignIn({ url: loginUrl, cookiesOf, until: ["amdl_login"] });
+  } catch (cause) {
+    const message = String(cause?.message ?? cause ?? "");
+    if (/cancel|closed by|window.*clos/i.test(message)) {
+      return { ...status, action: "cancelled" };
+    }
+    host.openURL(loginUrl);
+    return { ...status, action: "opened-browser" };
+  }
+  const after = await amdlAuthStatus();
+  return { ...after, action: after.amdlState === "ready" ? "signed-in" : "pending" };
+}
+
+/** 一次登录:取 amdl 设备登录产出的 media-user-token(经 auth sidecar)。 */
+export async function amdlMediaToken() {
+  const base = await authBase();
+  const res = await fetch(`${base}/apple-music/amdl/token`, {
+    signal: AbortSignal.timeout(12000)
+  });
+  const body = (await res.json().catch(() => null)) ?? {};
+  if (body.code !== 200 || !body.token) {
+    throw error("setup", String(body.message || "amdl media-user-token unavailable"));
+  }
+  return { token: body.token, account: body.account, region: body.region };
+}
+
+/** 登出联动:插件 signOut 时同时登出 amdl(失败忽略,不阻塞插件登出)。 */
+export async function amdlLogout() {
+  try {
+    const base = await authBase();
+    const res = await fetch(`${base}/apple-music/amdl/logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(12000)
+    });
+    await res.json().catch(() => null);
+  } catch {
+    /* 忽略:登出联动失败不阻塞插件登出 */
+  } finally {
+    stopAuthSidecar();
+  }
 }
 
 function remember(state, id, song) {

@@ -1,20 +1,21 @@
 # <img src="icon.png" width="38" alt=""> Apple Music (jdxb) for YesPlayMusic
 
-[简体中文](README.md) · **English**　|　[Download 0.1.18](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip)
+[简体中文](README.md) · **English**　|　[Download 0.1.19](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip)
 
 Listen to Apple Music in YesPlayMusic, browse your library, and follow the original lyrics and a translation as the song plays. The plugin looks for existing translations first. When none are available, you can use machine translation or let one AI model try first.
 
-- **Playback** — Search songs, albums and artists, browse recommendations and playlists, or listen to radio. Three tiers: High Quality (AAC), Lossless (ALAC up to 24-bit/48kHz, default), Hi-Res Lossless (ALAC up to 24-bit/192kHz).
+- **Playback** — Search songs, albums and artists, browse recommendations and playlists, or listen to radio. Three tiers: High Quality (AAC), Lossless (ALAC up to 24-bit/48kHz), Hi-Res Lossless (ALAC up to 24-bit/192kHz, default).
+- **Interface language** — Follows the app’s interface language and supports all 17 host languages.
 - **Lyrics** — Get line or word timing when available, see where the lyrics came from, switch Chinese scripts, and restore Japanese titles.
 - **Cost control** — Existing translations and standard machine translation work without an AI key. AI is off by default. Even after you select a model, AI translation defaults to the current song only.
 
-[First install](#first-install) · [Bilingual lyrics](#bilingual-lyrics) · [Optional AI translation](#optional-ai-translation) · [DeepSeek costs](#estimating-deepseek-costs) · [Local ALAC](#local-alac) · [Online lossless and Hi-Res](#online-lossless-and-hi-res) · [Troubleshooting](#troubleshooting)
+[First install](#first-install) · [Bilingual lyrics](#bilingual-lyrics) · [Interface language](#interface-language) · [Optional AI translation](#optional-ai-translation) · [DeepSeek costs](#estimating-deepseek-costs) · [Local ALAC](#local-alac) · [Online lossless and Hi-Res](#online-lossless-and-hi-res) · [Troubleshooting](#troubleshooting)
 
 ![YesPlayMusic in English showing original lyrics, translated lines and a DeepSeek Flash credit](screenshots/en-lyrics.png)
 
 ## First install
 
-Use [YesPlayMusic for desktop](https://github.com/qier222/YesPlayMusic/releases) 3.2.0 or later. These instructions use the 3.2.0 interface. Isolated host tests ran on macOS. To play subscription tracks, you need an Apple Music account with access to them. The plugin does not include a subscription.
+Use [YesPlayMusic for desktop](https://github.com/qier222/YesPlayMusic/blob/main/README.md) 3.2.0 or later. These instructions use the 3.2.0 interface. Isolated host tests ran on macOS. To play subscription tracks, you need an Apple Music account with access to them. The plugin does not include a subscription.
 
 ### 1. Install from a link
 
@@ -27,22 +28,22 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 If the repository link fails, paste this direct package URL into the same dialog.
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip
 ```
 
-Look for **Apple Music (jdxb)** version **0.1.18** in your plugin list. On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
+Look for **Apple Music (jdxb)** version **0.1.19** in your plugin list. The **Updates** section of the plugin’s settings dialog lets you turn on **automatic updates** (off by default; once on, the app checks about 10 seconds after launch and then every 6 hours, and downloads and installs a new version in the background). On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
 
 ### 2. Enable playback helpers
 
 > [!IMPORTANT]
 > Open **Settings → Plugins → Apple Music (jdxb) → Plugin Settings**. Turn on **Run local programs** and click **Save**. This permission is off by default. You can sign in successfully and still be unable to play songs if you skip it.
 
-The plugin uses bundled programs for playback, audio processing and local translation. Check the repository and plugin name before granting this permission. **Playback quality** defaults to **Lossless (up to 48kHz)**; choose **High Quality (AAC)** if you only want AAC, which needs no decryption backend.
+The plugin uses bundled programs for playback, audio processing and local translation. Check the repository and plugin name before granting this permission. **Playback quality** defaults to **Hi-Res Lossless (up to 192kHz)**; songs without Hi-Res audio fall back to Lossless or AAC. Choose **High Quality (AAC)** if you only want AAC, which needs no decryption backend.
 
 ### 3. Select the music source and sign in
 
 1. Click your sidebar avatar and select **Apple Music (jdxb)** from the music sources.
-2. Click **Sign In** and complete verification in Apple's sign-in window. Leave **Media User Token** blank for the normal sign-in flow.
+2. Click **Sign In**: the plugin's minimal sign-in page opens in a small window. Enter your Apple ID and password (and a two-step verification code if asked). **One sign-in sets up both the account session and online lossless decryption**; when it succeeds the window shows the account connection and quality-tier self-check results (for example `ALAC 96kHz/24bit ✓`), stays briefly, then closes and the app shows “Signed in as …”. Leave **Media User Token** blank for the normal sign-in flow.
 3. Search for an artist such as `RADWIMPS` and play a familiar song you have access to. Once you hear audio and see the playback position advance, set up lyrics.
 
 ![Search results for RADWIMPS in the English interface, including songs, albums and artists](screenshots/en-search.png)
@@ -68,7 +69,19 @@ Now open **Settings → Plugins → Apple Music (jdxb) → Plugin Settings**. Tr
 
 Local translation uses Apple’s on-device translation and is available only on macOS with Run local programs enabled. On Windows and Linux, choose Web only. Check macOS translation language settings if the language pack is unavailable.
 
+**Translation languages** — Choose Auto (follows the app language), Simplified Chinese, Traditional Chinese, English, 日本語, 한국어, Español, Français, Deutsch, Português, Italiano, Русский, العربية, Tiếng Việt, ไทย, Bahasa Indonesia, Nederlands, Polski, Türkçe, or Off.
+
+**What the platforms provide** — Community lyrics platforms (NetEase Cloud Music, QQ Music, Kugou Music, Soda Music, Migu Music) provide Chinese translations for Chinese targets (Traditional Chinese is converted when needed); Kuwo Music and LRCLIB provide none. Whether Apple’s official lyrics or Deezer include a translation, and which language it is in, depends on the song and region. **For any language other than Chinese, translations usually come from machine translation (on-device, Microsoft, Google, MyMemory) or AI translation.**
+
 Play a different song in another language and open Now Playing. You may see only one line if the lyrics are already in your target language. For original Japanese titles, set **Japanese track title restoration** to **Japan title**. Titles stay unchanged when there is too little evidence for a match.
+
+## Interface language
+
+The plugin’s interface text (settings, messages and the sign-in window) follows the app’s interface language and supports all 17 host languages:
+
+简体中文 · 繁體中文 · English · 日本語 · 한국어 · Français · Deutsch · Español · Русский · Português · Bahasa Indonesia · Italiano · Türkçe · Tiếng Việt · ไทย · Polski · Nederlands
+
+Change it in **Settings → General → Language**; no reinstall is needed.
 
 ## Optional AI translation
 
@@ -122,10 +135,11 @@ Subscription catalog songs can stream lossless audio: the plugin fetches FairPla
 
 - **Three playback tiers** (Settings → Plugins → Apple Music (jdxb) → Playback quality):
   - High Quality (AAC): catalog songs use AAC 256kbps; no decryption engine needed.
-  - Lossless (ALAC up to 24-bit/48kHz, default): plays the master at its native rate up to 48kHz.
-  - Hi-Res Lossless (ALAC up to 24-bit/192kHz): Hi-Res masters play at the highest available rate (96kHz/24-bit verified).
+  - Lossless (ALAC up to 24-bit/48kHz): plays the master at its native rate up to 48kHz.
+  - Hi-Res Lossless (ALAC up to 24-bit/192kHz, default): Hi-Res masters play at the highest available rate (96kHz/24-bit verified); songs without Hi-Res audio fall back to Lossless or AAC.
 - **Cache policy**: switching to a lower tier keeps a complete higher-tier cache and plays it; switching to a higher tier invalidates the cache once and re-fetches.
-- **Sign in once**: on first use, click the connection test in Plugin Settings; the browser opens the amdl local console where you sign in once with your Apple ID and two-step verification (the session is kept in the plugin data directory; no further sign-in is needed). The console can also sign out.
+- **Sign in once**: click **Sign In** and complete the plugin’s minimal sign-in page in the small popup — one sign-in covers both the account session and online lossless decryption (the session is kept in the plugin data directory; no further sign-in is needed). After sign-in the popup shows the account connection and current-tier quality self-check; signing out also signs out the decryption engine.
+- **Connection test**: the connection test in Plugin Settings checks the account connection and measures the selected quality tier with a fixed test song (resolve only, no playback, about a second, no popup).
 - **Platform status**: the bundled amdl engine is **macOS arm64** for now; the lossless tiers are unavailable on other platforms (playback falls back to AAC).
 
 ## Troubleshooting
@@ -136,8 +150,8 @@ Subscription catalog songs can stream lossless audio: the plugin fetches FairPla
 | Only the original lyrics appear | Check Lyrics source and Display content in General, then the target language and fallback in Plugin Settings |
 | You entered a key but still see machine translation | Check for a partial existing translation and verify the key matches the model. Try a new song to rule out cached results after rapid skipping |
 | You see Instrumental or No lyrics available | The first indicates an instrumental recording. The second means the search found no lyrics. A cross-source miss can fall back to the original music source |
-| Lossless tiers are silent or fall back to AAC | Use the connection test in Plugin Settings to check the amdl state; if not signed in, the amdl console opens in your browser for a one-time sign-in |
-| You want to update | Install again from the link above and check the version and permissions. Reinstall if you tried an earlier build with the same version number |
+| Lossless tiers are silent or fall back to AAC | Use the connection test in Plugin Settings to check the account connection and quality-tier self-check; if signed out, click **Sign In** and sign in once |
+| You want to update | Use the **Updates** section of the plugin’s settings dialog to check for updates and turn on **automatic updates** (new versions download and install in the background; you still confirm when a new version asks for new permissions). Or install again from the link above. Reinstall if you tried an earlier build with the same version number |
 
 ### Privacy and known limitations
 

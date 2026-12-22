@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Apple Music 登录</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #f5f5f7; --card: #fff; --line: #d2d2d7; --muted: #6e6e73; --accent: #fa2d48; --err: #c00; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --bg: #1c1c1e; --card: #2c2c2e; --line: #3a3a3c; --muted: #98989d; --err: #ff6b6b; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  main { width: min(380px, calc(100vw - 32px)); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 28px 24px 22px; box-shadow: 0 10px 30px rgba(0,0,0,.08); }
+  h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+  .sub { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+  label { display: block; margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+  input { display: block; width: 100%; margin-top: 5px; padding: 10px 12px; font-size: 15px; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 9px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  button { display: inline-block; width: 100%; padding: 10px 12px; margin-top: 4px; font-size: 15px; font-weight: 500; color: #fff; background: var(--accent); border: 0; border-radius: 9px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  button.link { background: transparent; color: var(--muted); font-weight: 400; margin-top: 8px; }
+  #msg { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: var(--err); word-break: break-word; }
+  #done { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+  #acct, #check { margin: 8px 0 0; padding: 14px 12px; font-size: 16px; font-weight: 600; line-height: 1.45; border-radius: 10px; background: rgba(120,120,128,.16); color: var(--fg); word-break: break-word; }
+  #acct.ok, #check.ok { background: rgba(52,199,89,.18); color: #1f8a3a; }
+  #acct.bad, #check.bad { background: rgba(255,59,48,.16); color: var(--err); }
+  @media (prefers-color-scheme: dark) { #acct.ok, #check.ok { color: #7ee787; } }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="h1">Apple Music 登录</h1>
+  <p class="sub" id="sub"></p>
+
+  <form id="form1" autocomplete="on" novalidate>
+    <label><span id="lblUser">Apple ID</span>
+      <input id="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+    </label>
+    <label><span id="lblPass">密码</span>
+      <input id="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit" id="btn1">登录</button>
+  </form>
+
+  <form id="form2" hidden novalidate>
+    <label><span id="lblCode">两步验证码</span>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+    </label>
+    <button type="submit" id="btn2">提交验证码</button>
+    <button type="button" class="link" id="back">返回</button>
+  </form>
+
+  <p id="msg" role="alert" aria-live="polite"></p>
+  <p id="done" hidden></p>
+  <p id="acct" hidden></p>
+  <p id="check" hidden></p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var ZH = {
+    title: 'Apple Music 登录',
+    sub: '登录一次即可使用在线无损与高解析度无损;凭据只提交到本机。',
+    user: 'Apple ID', pass: '密码', code: '两步验证码', login: '登录', submit: '提交验证码', back: '返回',
+    loggingIn: '正在登录…', verifying: '正在验证…',
+    codeSent: 'Apple 已向你的受信任设备推送验证码,请输入 6 位数字。',
+    done: '登录成功',
+    fail: '登录失败:',
+    needFields: '请输入 Apple ID 和密码。', needCode: '请输入验证码。',
+    errAuth: 'Apple ID 或密码不正确,请重试。',
+    errCode: '两步验证码不正确,请重试。',
+    errLogin: 'Apple 未接受这次登录,请检查账号信息后重试。',
+    errLimit: '该 Apple ID 已达到设备或账号数量上限。',
+    errPending: '上一个登录还在进行中,请稍候再试。',
+    errUnavailable: '无损引擎暂不可用,请稍后重试。',
+    errNetwork: '无法连接 Apple,请检查网络后重试。',
+    acctWait: '正在检查账号连接…',
+    acctOk: '账号连接: 已连接 Apple Music 账号 ✓',
+    acctFail: '账号连接: ✗ ',
+    checkWait: '正在自检当前音质档位…',
+    checkOk: '音质自检: ',
+    checkAac: '音质自检: AAC 档不使用无损引擎。',
+    mismatch: '与所选档位不符',
+    checkFail: '音质自检失败:',
+    checkUnavailable: '无损引擎不可用',
+    checkNotSigned: '无损引擎未登录',
+    errNotSigned: '尚未登录 Apple ID'
+  };
+  var EN = {
+    title: 'Apple Music sign in',
+    sub: 'Sign in once to unlock online lossless and Hi-Res lossless. Credentials go only to this machine.',
+    user: 'Apple ID', pass: 'Password', code: 'Two-step code', login: 'Sign in', submit: 'Submit code', back: 'Back',
+    loggingIn: 'Signing in…', verifying: 'Verifying…',
+    codeSent: 'Apple sent a code to your trusted device. Enter the 6 digits.',
+    done: 'Signed in',
+    fail: 'Sign-in failed: ',
+    needFields: 'Enter your Apple ID and password.', needCode: 'Enter the code.',
+    errAuth: 'Wrong Apple ID or password. Try again.',
+    errCode: 'Wrong two-step verification code. Try again.',
+    errLogin: 'Apple did not accept this sign-in. Check the account details and try again.',
+    errLimit: 'This Apple ID reached the device or account limit.',
+    errPending: 'A previous sign-in is still pending. Try again shortly.',
+    errUnavailable: 'The lossless engine is unavailable right now.',
+    errNetwork: 'Couldn\u2019t reach Apple. Check your network and try again.',
+    acctWait: 'Checking account connection…',
+    acctOk: 'Account connection: connected \u2713',
+    acctFail: 'Account connection: \u2717 ',
+    checkWait: 'Checking the selected quality tier…',
+    checkOk: 'Quality check: ',
+    checkAac: 'Quality check: AAC tier does not use the lossless engine.',
+    mismatch: 'does not match the selected tier',
+    checkFail: 'Quality check failed:',
+    checkUnavailable: 'lossless engine unavailable',
+    checkNotSigned: 'lossless engine not signed in',
+    errNotSigned: 'not signed in'
+  };
+  var I18N = {
+    "zh-TW": {"title":"Apple Music 登入","sub":"登入一次即可解鎖線上無損與高解析度無損。登入憑證只會傳送到本機。","user":"Apple ID","pass":"密碼","code":"兩步驟驗證碼","login":"登入","submit":"提交驗證碼","back":"返回","loggingIn":"正在登入…","verifying":"正在驗證…","codeSent":"Apple 已將驗證碼傳送到你的受信任裝置，請輸入 6 位數字。","done":"登入成功","fail":"登入失敗: ","needFields":"請輸入 Apple ID 與密碼。","needCode":"請輸入驗證碼。","errAuth":"Apple ID 或密碼不正確，請重試。","errCode":"兩步驟驗證碼不正確，請重試。","errLogin":"Apple 未接受這次登入，請檢查帳號資訊後重試。","errLimit":"此 Apple ID 已達到裝置或帳號上限。","errPending":"上一次登入仍在處理中，請稍後再試。","errUnavailable":"無損引擎目前無法使用，請稍後再試。","errNetwork":"無法連線到 Apple，請檢查網路後重試。","acctWait":"正在檢查帳號連線…","acctOk":"帳號連線: 已連結 Apple Music 帳號 ✓","acctFail":"帳號連線: ✗ ","checkWait":"正在檢查所選音質等級…","checkOk":"音質自檢: ","checkAac":"音質自檢: AAC 等級不使用無損引擎。","mismatch":"與所選等級不符","checkFail":"音質自檢失敗:","checkUnavailable":"無損引擎無法使用","checkNotSigned":"無損引擎尚未登入","errNotSigned":"尚未登入"},
+    "ja": {"title":"Apple Music サインイン","sub":"一度サインインすると、オンラインロスレスとハイレゾロスレスを利用できます。認証情報はこのマシンにのみ送信されます。","user":"Apple ID","pass":"パスワード","code":"2 段階認証コード","login":"サインイン","submit":"コードを送信","back":"戻る","loggingIn":"サインインしています…","verifying":"確認しています…","codeSent":"Apple から信頼済みデバイスにコードが送信されました。6 桁の数字を入力してください。","done":"サインイン済み","fail":"サインインに失敗しました: ","needFields":"Apple ID とパスワードを入力してください。","needCode":"コードを入力してください。","errAuth":"Apple ID またはパスワードが正しくありません。もう一度お試しください。","errCode":"2 段階認証コードが正しくありません。もう一度お試しください。","errLogin":"Apple がこのサインインを受け付けませんでした。アカウント情報を確認してもう一度お試しください。","errLimit":"この Apple ID はデバイスまたはアカウントの上限に達しています。","errPending":"前回のサインインがまだ処理中です。しばらくしてからもう一度お試しください。","errUnavailable":"ロスレスエンジンは現在利用できません。","errNetwork":"Apple に接続できませんでした。ネットワークを確認してもう一度お試しください。","acctWait":"アカウントの接続を確認しています…","acctOk":"アカウント接続: 接続済み ✓","acctFail":"アカウント接続: ✗ ","checkWait":"選択した品質ティアを確認しています…","checkOk":"品質チェック: ","checkAac":"品質チェック: AAC ティアではロスレスエンジンを使用しません。","mismatch":"選択したティアと一致しません","checkFail":"品質チェックに失敗しました:","checkUnavailable":"ロスレスエンジンを利用できません","checkNotSigned":"ロスレスエンジンにサインインしていません","errNotSigned":"サインインしていません"},
+    "ko": {"title":"Apple Music 로그인","sub":"한 번 로그인하면 온라인 무손실 및 고해상도 무손실을 사용할 수 있습니다. 인증 정보는 이 기기로만 전송됩니다.","user":"Apple ID","pass":"비밀번호","code":"이중 인증 코드","login":"로그인","submit":"코드 제출","back":"뒤로","loggingIn":"로그인 중…","verifying":"확인 중…","codeSent":"Apple이 신뢰하는 기기로 코드를 보냈습니다. 6자리를 입력하세요.","done":"로그인됨","fail":"로그인 실패: ","needFields":"Apple ID와 비밀번호를 입력하세요.","needCode":"코드를 입력하세요.","errAuth":"Apple ID 또는 비밀번호가 올바르지 않습니다. 다시 시도하세요.","errCode":"이중 인증 코드가 올바르지 않습니다. 다시 시도하세요.","errLogin":"Apple이 이 로그인을 수락하지 않았습니다. 계정 정보를 확인하고 다시 시도하세요.","errLimit":"이 Apple ID가 기기 또는 계정 한도에 도달했습니다.","errPending":"이전 로그인이 아직 진행 중입니다. 잠시 후 다시 시도하세요.","errUnavailable":"지금은 무손실 엔진을 사용할 수 없습니다.","errNetwork":"Apple에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.","acctWait":"계정 연결 확인 중…","acctOk":"계정 연결: 연결됨 ✓","acctFail":"계정 연결: ✗ ","checkWait":"선택한 음질 등급 확인 중…","checkOk":"음질 점검: ","checkAac":"음질 점검: AAC 등급은 무손실 엔진을 사용하지 않습니다.","mismatch":"선택한 등급과 일치하지 않음","checkFail":"음질 점검 실패:","checkUnavailable":"무손실 엔진을 사용할 수 없음","checkNotSigned":"무손실 엔진에 로그인되지 않음","errNotSigned":"로그인되지 않음"},
+    "fr": {"title":"Connexion Apple Music","sub":"Connectez-vous une fois pour débloquer le sans perte en ligne et le sans perte Hi-Res. Les identifiants restent uniquement sur cet appareil.","user":"Apple ID","pass":"Mot de passe","code":"Code de vérification en deux étapes","login":"Se connecter","submit":"Valider le code","back":"Retour","loggingIn":"Connexion…","verifying":"Vérification…","codeSent":"Apple a envoyé un code à votre appareil de confiance. Saisissez les 6 chiffres.","done":"Connecté","fail":"Échec de la connexion : ","needFields":"Saisissez votre Apple ID et votre mot de passe.","needCode":"Saisissez le code.","errAuth":"Apple ID ou mot de passe incorrect. Réessayez.","errCode":"Code de vérification en deux étapes incorrect. Réessayez.","errLogin":"Apple n'a pas accepté cette connexion. Vérifiez les informations du compte et réessayez.","errLimit":"Cet Apple ID a atteint la limite d'appareils ou de comptes.","errPending":"Une connexion précédente est toujours en cours. Réessayez dans un instant.","errUnavailable":"Le moteur sans perte est indisponible pour le moment.","errNetwork":"Impossible de joindre Apple. Vérifiez votre réseau et réessayez.","acctWait":"Vérification de la connexion au compte…","acctOk":"Connexion au compte : connecté ✓","acctFail":"Connexion au compte : ✗ ","checkWait":"Vérification du palier de qualité sélectionné…","checkOk":"Contrôle qualité : ","checkAac":"Contrôle qualité : le palier AAC n'utilise pas le moteur sans perte.","mismatch":"ne correspond pas au palier sélectionné","checkFail":"Échec du contrôle qualité :","checkUnavailable":"moteur sans perte indisponible","checkNotSigned":"moteur sans perte non connecté","errNotSigned":"non connecté"},
+    "de": {"title":"Apple Music-Anmeldung","sub":"Melde dich einmal an, um Online-Verlustfreiheit und Hi-Res-Verlustfreiheit freizuschalten. Zugangsdaten werden nur an dieses Gerät gesendet.","user":"Apple ID","pass":"Passwort","code":"Zweistufiger Code","login":"Anmelden","submit":"Code bestätigen","back":"Zurück","loggingIn":"Anmeldung läuft…","verifying":"Wird überprüft…","codeSent":"Apple hat einen Code an dein vertrauenswürdiges Gerät gesendet. Gib die 6 Ziffern ein.","done":"Angemeldet","fail":"Anmeldung fehlgeschlagen: ","needFields":"Gib deine Apple ID und dein Passwort ein.","needCode":"Gib den Code ein.","errAuth":"Falsche Apple ID oder falsches Passwort. Versuche es erneut.","errCode":"Falscher zweistufiger Code. Versuche es erneut.","errLogin":"Apple hat diese Anmeldung nicht akzeptiert. Prüfe die Kontodaten und versuche es erneut.","errLimit":"Diese Apple ID hat das Geräte- oder Kontolimit erreicht.","errPending":"Eine vorherige Anmeldung läuft noch. Versuche es gleich erneut.","errUnavailable":"Die Verlustfrei-Engine ist gerade nicht verfügbar.","errNetwork":"Apple ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut.","acctWait":"Kontoverbindung wird geprüft…","acctOk":"Kontoverbindung: verbunden ✓","acctFail":"Kontoverbindung: ✗ ","checkWait":"Gewählte Qualitätsstufe wird geprüft…","checkOk":"Qualitätsprüfung: ","checkAac":"Qualitätsprüfung: Die AAC-Stufe verwendet nicht die Verlustfrei-Engine.","mismatch":"entspricht nicht der ausgewählten Stufe","checkFail":"Qualitätsprüfung fehlgeschlagen:","checkUnavailable":"Verlustfrei-Engine nicht verfügbar","checkNotSigned":"Verlustfrei-Engine nicht angemeldet","errNotSigned":"nicht angemeldet"},
+    "es": {"title":"Inicio de sesión en Apple Music","sub":"Inicia sesión una vez para desbloquear el audio sin pérdida en línea y Hi-Res Lossless. Las credenciales solo se envían a este equipo.","user":"Apple ID","pass":"Contraseña","code":"Código de verificación en dos pasos","login":"Iniciar sesión","submit":"Enviar código","back":"Atrás","loggingIn":"Iniciando sesión…","verifying":"Verificando…","codeSent":"Apple envió un código a tu dispositivo de confianza. Introduce los 6 dígitos.","done":"Sesión iniciada","fail":"Error de inicio de sesión: ","needFields":"Introduce tu Apple ID y tu contraseña.","needCode":"Introduce el código.","errAuth":"Apple ID o contraseña incorrectos. Inténtalo de nuevo.","errCode":"Código de verificación en dos pasos incorrecto. Inténtalo de nuevo.","errLogin":"Apple no aceptó este inicio de sesión. Comprueba los datos de la cuenta e inténtalo de nuevo.","errLimit":"Este Apple ID alcanzó el límite de dispositivos o de cuentas.","errPending":"Hay un inicio de sesión anterior aún pendiente. Inténtalo de nuevo en un momento.","errUnavailable":"El motor sin pérdida no está disponible en este momento.","errNetwork":"No se pudo conectar con Apple. Comprueba tu conexión de red e inténtalo de nuevo.","acctWait":"Comprobando la conexión de la cuenta…","acctOk":"Conexión de la cuenta: conectada ✓","acctFail":"Conexión de la cuenta: ✗ ","checkWait":"Comprobando el nivel de calidad seleccionado…","checkOk":"Comprobación de calidad: ","checkAac":"Comprobación de calidad: el nivel AAC no usa el motor sin pérdida.","mismatch":"no coincide con el nivel seleccionado","checkFail":"Error en la comprobación de calidad:","checkUnavailable":"motor sin pérdida no disponible","checkNotSigned":"el motor sin pérdida no ha iniciado sesión","errNotSigned":"no ha iniciado sesión"},
+    "ru": {"title":"Вход в Apple Music","sub":"Войдите один раз, чтобы открыть онлайн-качество без потерь и Hi-Res без потерь. Учётные данные сохраняются только на этом устройстве.","user":"Apple ID","pass":"Пароль","code":"Код двухэтапной проверки","login":"Войти","submit":"Отправить код","back":"Назад","loggingIn":"Вход…","verifying":"Проверка…","codeSent":"Apple отправил код на ваше доверенное устройство. Введите 6 цифр.","done":"Вход выполнен","fail":"Не удалось войти: ","needFields":"Введите Apple ID и пароль.","needCode":"Введите код.","errAuth":"Неверный Apple ID или пароль. Попробуйте снова.","errCode":"Неверный код двухэтапной проверки. Попробуйте снова.","errLogin":"Apple не принял этот вход. Проверьте данные аккаунта и попробуйте снова.","errLimit":"Этот Apple ID достиг лимита устройств или аккаунтов.","errPending":"Предыдущий вход всё ещё выполняется. Попробуйте снова чуть позже.","errUnavailable":"Движок качества без потерь сейчас недоступен.","errNetwork":"Не удалось связаться с Apple. Проверьте сеть и попробуйте снова.","acctWait":"Проверка подключения аккаунта…","acctOk":"Подключение аккаунта: подключено ✓","acctFail":"Подключение аккаунта: ✗ ","checkWait":"Проверка выбранного уровня качества…","checkOk":"Проверка качества: ","checkAac":"Проверка качества: уровень AAC не использует движок качества без потерь.","mismatch":"не соответствует выбранному уровню","checkFail":"Проверка качества не удалась:","checkUnavailable":"движок качества без потерь недоступен","checkNotSigned":"движок качества без потерь не авторизован","errNotSigned":"вход не выполнен"},
+    "pt": {"title":"Login no Apple Music","sub":"Entre uma vez para desbloquear sem perdas online e Hi-Res Lossless. As credenciais vão apenas para este computador.","user":"Apple ID","pass":"Senha","code":"Código de verificação em duas etapas","login":"Entrar","submit":"Enviar código","back":"Voltar","loggingIn":"Entrando…","verifying":"Verificando…","codeSent":"A Apple enviou um código para seu dispositivo confiável. Digite os 6 dígitos.","done":"Login efetuado","fail":"Falha no login: ","needFields":"Digite seu Apple ID e senha.","needCode":"Digite o código.","errAuth":"Apple ID ou senha incorretos. Tente novamente.","errCode":"Código de verificação em duas etapas incorreto. Tente novamente.","errLogin":"A Apple não aceitou este login. Verifique os dados da conta e tente novamente.","errLimit":"Este Apple ID atingiu o limite de dispositivos ou de contas.","errPending":"Um login anterior ainda está pendente. Tente novamente em instantes.","errUnavailable":"O mecanismo sem perdas não está disponível no momento.","errNetwork":"Não foi possível acessar a Apple. Verifique sua rede e tente novamente.","acctWait":"Verificando a conexão da conta…","acctOk":"Conexão da conta: conectada ✓","acctFail":"Conexão da conta: ✗ ","checkWait":"Verificando o nível de qualidade selecionado…","checkOk":"Verificação de qualidade: ","checkAac":"Verificação de qualidade: o nível AAC não usa o mecanismo sem perdas.","mismatch":"não corresponde ao nível selecionado","checkFail":"Falha na verificação de qualidade:","checkUnavailable":"mecanismo sem perdas indisponível","checkNotSigned":"mecanismo sem perdas não conectado","errNotSigned":"não está conectado"},
+    "id": {"title":"Masuk Apple Music","sub":"Masuk sekali untuk membuka lossless online dan Hi-Res lossless. Kredensial hanya dikirim ke perangkat ini.","user":"Apple ID","pass":"Kata sandi","code":"Kode dua langkah","login":"Masuk","submit":"Kirim kode","back":"Kembali","loggingIn":"Sedang masuk…","verifying":"Memverifikasi…","codeSent":"Apple mengirim kode ke perangkat tepercaya Anda. Masukkan 6 digit.","done":"Sudah masuk","fail":"Gagal masuk: ","needFields":"Masukkan Apple ID dan kata sandi Anda.","needCode":"Masukkan kode.","errAuth":"Apple ID atau kata sandi salah. Coba lagi.","errCode":"Kode verifikasi dua langkah salah. Coba lagi.","errLogin":"Apple tidak menerima login ini. Periksa detail akun dan coba lagi.","errLimit":"Apple ID ini mencapai batas perangkat atau akun.","errPending":"Login sebelumnya masih tertunda. Coba lagi sebentar lagi.","errUnavailable":"Mesin lossless saat ini tidak tersedia.","errNetwork":"Tidak dapat menjangkau Apple. Periksa jaringan Anda dan coba lagi.","acctWait":"Memeriksa koneksi akun…","acctOk":"Koneksi akun: terhubung ✓","acctFail":"Koneksi akun: ✗ ","checkWait":"Memeriksa tingkat kualitas yang dipilih…","checkOk":"Pemeriksaan kualitas: ","checkAac":"Pemeriksaan kualitas: Tingkat AAC tidak menggunakan mesin lossless.","mismatch":"tidak cocok dengan tingkat yang dipilih","checkFail":"Pemeriksaan kualitas gagal:","checkUnavailable":"mesin lossless tidak tersedia","checkNotSigned":"mesin lossless belum masuk","errNotSigned":"belum masuk"},
+    "it": {"title":"Accesso ad Apple Music","sub":"Accedi una volta per sbloccare il lossless online e l'Hi-Res Lossless. Le credenziali vengono inviate solo a questo computer.","user":"Apple ID","pass":"Password","code":"Codice di verifica in due passaggi","login":"Accedi","submit":"Invia codice","back":"Indietro","loggingIn":"Accesso in corso…","verifying":"Verifica in corso…","codeSent":"Apple ha inviato un codice al tuo dispositivo affidabile. Inserisci le 6 cifre.","done":"Accesso effettuato","fail":"Accesso non riuscito: ","needFields":"Inserisci il tuo Apple ID e la password.","needCode":"Inserisci il codice.","errAuth":"Apple ID o password errati. Riprova.","errCode":"Codice di verifica in due passaggi errato. Riprova.","errLogin":"Apple non ha accettato questo accesso. Controlla i dati dell'account e riprova.","errLimit":"Questo Apple ID ha raggiunto il limite di dispositivi o account.","errPending":"Un accesso precedente è ancora in sospeso. Riprova tra poco.","errUnavailable":"Il motore lossless non è disponibile in questo momento.","errNetwork":"Impossibile raggiungere Apple. Controlla la rete e riprova.","acctWait":"Verifica della connessione dell'account…","acctOk":"Connessione account: connesso ✓","acctFail":"Connessione account: ✗ ","checkWait":"Verifica del livello di qualità selezionato…","checkOk":"Controllo qualità: ","checkAac":"Controllo qualità: il livello AAC non usa il motore lossless.","mismatch":"non corrisponde al livello selezionato","checkFail":"Controllo qualità non riuscito:","checkUnavailable":"motore lossless non disponibile","checkNotSigned":"il motore lossless non ha effettuato l'accesso","errNotSigned":"accesso non effettuato"},
+    "tr": {"title":"Apple Music oturum açma","sub":"Çevrimiçi kayıpsız ve Hi-Res kayıpsız sesin kilidini açmak için bir kez oturum açın. Kimlik bilgileri yalnızca bu cihaza gider.","user":"Apple ID","pass":"Parola","code":"İki adımlı doğrulama kodu","login":"Oturum aç","submit":"Kodu gönder","back":"Geri","loggingIn":"Oturum açılıyor…","verifying":"Doğrulanıyor…","codeSent":"Apple güvenilir cihazınıza bir kod gönderdi. 6 haneli kodu girin.","done":"Oturum açıldı","fail":"Oturum açma başarısız: ","needFields":"Apple ID ve parolanızı girin.","needCode":"Kodu girin.","errAuth":"Apple ID veya parola yanlış. Tekrar deneyin.","errCode":"İki adımlı doğrulama kodu yanlış. Tekrar deneyin.","errLogin":"Apple bu oturum açmayı kabul etmedi. Hesap bilgilerini kontrol edip tekrar deneyin.","errLimit":"Bu Apple ID cihaz veya hesap sınırına ulaştı.","errPending":"Önceki oturum açma işlemi hâlâ beklemede. Biraz sonra tekrar deneyin.","errUnavailable":"Kayıpsız motor şu anda kullanılamıyor.","errNetwork":"Apple'a ulaşılamadı. Ağınızı kontrol edip tekrar deneyin.","acctWait":"Hesap bağlantısı kontrol ediliyor…","acctOk":"Hesap bağlantısı: bağlandı ✓","acctFail":"Hesap bağlantısı: ✗ ","checkWait":"Seçilen kalite katmanı kontrol ediliyor…","checkOk":"Kalite kontrolü: ","checkAac":"Kalite kontrolü: AAC katmanı kayıpsız motorunu kullanmaz.","mismatch":"seçilen katmanla eşleşmiyor","checkFail":"Kalite kontrolü başarısız:","checkUnavailable":"kayıpsız motor kullanılamıyor","checkNotSigned":"kayıpsız motorda oturum açılmadı","errNotSigned":"oturum açılmadı"},
+    "vi": {"title":"Đăng nhập Apple Music","sub":"Đăng nhập một lần để mở khóa lossless trực tuyến và Hi-Res lossless. Thông tin đăng nhập chỉ được gửi đến máy này.","user":"Apple ID","pass":"Mật khẩu","code":"Mã xác minh hai bước","login":"Đăng nhập","submit":"Gửi mã","back":"Quay lại","loggingIn":"Đang đăng nhập…","verifying":"Đang xác minh…","codeSent":"Apple đã gửi mã đến thiết bị tin cậy của bạn. Nhập 6 chữ số.","done":"Đã đăng nhập","fail":"Đăng nhập thất bại: ","needFields":"Nhập Apple ID và mật khẩu.","needCode":"Nhập mã.","errAuth":"Sai Apple ID hoặc mật khẩu. Hãy thử lại.","errCode":"Sai mã xác minh hai bước. Hãy thử lại.","errLogin":"Apple không chấp nhận đăng nhập này. Kiểm tra thông tin tài khoản và thử lại.","errLimit":"Apple ID này đã đạt giới hạn thiết bị hoặc tài khoản.","errPending":"Một lần đăng nhập trước vẫn đang chờ xử lý. Hãy thử lại sau ít phút.","errUnavailable":"Công cụ lossless hiện không khả dụng.","errNetwork":"Không thể kết nối đến Apple. Kiểm tra mạng và thử lại.","acctWait":"Đang kiểm tra kết nối tài khoản…","acctOk":"Kết nối tài khoản: đã kết nối ✓","acctFail":"Kết nối tài khoản: ✗ ","checkWait":"Đang kiểm tra bậc chất lượng đã chọn…","checkOk":"Kiểm tra chất lượng: ","checkAac":"Kiểm tra chất lượng: Bậc AAC không dùng công cụ lossless.","mismatch":"không khớp với bậc đã chọn","checkFail":"Kiểm tra chất lượng thất bại:","checkUnavailable":"công cụ lossless không khả dụng","checkNotSigned":"công cụ lossless chưa đăng nhập","errNotSigned":"chưa đăng nhập"},
+    "th": {"title":"เข้าสู่ระบบ Apple Music","sub":"เข้าสู่ระบบครั้งเดียวเพื่อปลดล็อก lossless ออนไลน์และ Hi-Res lossless ข้อมูลรับรองจะถูกส่งไปยังเครื่องนี้เท่านั้น","user":"Apple ID","pass":"รหัสผ่าน","code":"รหัสยืนยันสองขั้นตอน","login":"เข้าสู่ระบบ","submit":"ส่งรหัส","back":"ย้อนกลับ","loggingIn":"กำลังเข้าสู่ระบบ…","verifying":"กำลังตรวจสอบ…","codeSent":"Apple ส่งรหัสไปยังอุปกรณ์ที่เชื่อถือได้ของคุณ กรอกตัวเลข 6 หลัก","done":"เข้าสู่ระบบแล้ว","fail":"เข้าสู่ระบบล้มเหลว: ","needFields":"กรอก Apple ID และรหัสผ่าน","needCode":"กรอกรหัส","errAuth":"Apple ID หรือรหัสผ่านไม่ถูกต้อง ลองอีกครั้ง","errCode":"รหัสยืนยันสองขั้นตอนไม่ถูกต้อง ลองอีกครั้ง","errLogin":"Apple ไม่ยอมรับการเข้าสู่ระบบนี้ ตรวจสอบข้อมูลบัญชีแล้วลองอีกครั้ง","errLimit":"Apple ID นี้ถึงขีดจำกัดจำนวนอุปกรณ์หรือบัญชีแล้ว","errPending":"การเข้าสู่ระบบก่อนหน้ายังอยู่ระหว่างดำเนินการ ลองอีกครั้งในไม่ช้า","errUnavailable":"เอนจิน lossless ไม่พร้อมใช้งานในขณะนี้","errNetwork":"ไม่สามารถเชื่อมต่อ Apple ได้ ตรวจสอบเครือข่ายแล้วลองอีกครั้ง","acctWait":"กำลังตรวจสอบการเชื่อมต่อบัญชี…","acctOk":"การเชื่อมต่อบัญชี: เชื่อมต่อแล้ว ✓","acctFail":"การเชื่อมต่อบัญชี: ✗ ","checkWait":"กำลังตรวจสอบระดับคุณภาพที่เลือก…","checkOk":"ตรวจสอบคุณภาพ: ","checkAac":"ตรวจสอบคุณภาพ: ระดับ AAC ไม่ใช้เอนจิน lossless","mismatch":"ไม่ตรงกับระดับที่เลือก","checkFail":"ตรวจสอบคุณภาพล้มเหลว:","checkUnavailable":"เอนจิน lossless ไม่พร้อมใช้งาน","checkNotSigned":"เอนจิน lossless ยังไม่ได้เข้าสู่ระบบ","errNotSigned":"ยังไม่ได้เข้าสู่ระบบ"},
+    "pl": {"title":"Logowanie do Apple Music","sub":"Zaloguj się raz, aby odblokować bezstratną jakość online i Hi-Res bezstratną. Poświadczenia trafiają wyłącznie na to urządzenie.","user":"Apple ID","pass":"Hasło","code":"Kod weryfikacji dwuetapowej","login":"Zaloguj się","submit":"Zatwierdź kod","back":"Wstecz","loggingIn":"Logowanie…","verifying":"Weryfikacja…","codeSent":"Apple wysłało kod na Twoje zaufane urządzenie. Wpisz 6 cyfr.","done":"Zalogowano","fail":"Logowanie nie powiodło się: ","needFields":"Wpisz Apple ID i hasło.","needCode":"Wpisz kod.","errAuth":"Nieprawidłowe Apple ID lub hasło. Spróbuj ponownie.","errCode":"Nieprawidłowy kod weryfikacji dwuetapowej. Spróbuj ponownie.","errLogin":"Apple nie zaakceptowało tego logowania. Sprawdź dane konta i spróbuj ponownie.","errLimit":"To Apple ID osiągnęło limit urządzeń lub kont.","errPending":"Poprzednie logowanie jest nadal w toku. Spróbuj ponownie za chwilę.","errUnavailable":"Silnik bezstratny jest obecnie niedostępny.","errNetwork":"Nie można połączyć się z Apple. Sprawdź sieć i spróbuj ponownie.","acctWait":"Sprawdzanie połączenia z kontem…","acctOk":"Połączenie z kontem: połączono ✓","acctFail":"Połączenie z kontem: ✗ ","checkWait":"Sprawdzanie wybranego poziomu jakości…","checkOk":"Kontrola jakości: ","checkAac":"Kontrola jakości: poziom AAC nie korzysta z silnika bezstratnego.","mismatch":"nie odpowiada wybranemu poziomowi","checkFail":"Kontrola jakości nie powiodła się:","checkUnavailable":"silnik bezstratny niedostępny","checkNotSigned":"silnik bezstratny nie jest zalogowany","errNotSigned":"nie zalogowano"},
+    "nl": {"title":"Aanmelden bij Apple Music","sub":"Meld je één keer aan om online verliesvrij en Hi-Res Lossless te ontgrendelen. Inloggegevens gaan alleen naar dit apparaat.","user":"Apple ID","pass":"Wachtwoord","code":"Verificatiecode in twee stappen","login":"Aanmelden","submit":"Code bevestigen","back":"Terug","loggingIn":"Bezig met aanmelden…","verifying":"Bezig met verifiëren…","codeSent":"Apple heeft een code naar je vertrouwde apparaat gestuurd. Voer de 6 cijfers in.","done":"Aangemeld","fail":"Aanmelden mislukt: ","needFields":"Voer je Apple ID en wachtwoord in.","needCode":"Voer de code in.","errAuth":"Onjuist Apple ID of wachtwoord. Probeer het opnieuw.","errCode":"Onjuiste verificatiecode in twee stappen. Probeer het opnieuw.","errLogin":"Apple heeft deze aanmelding niet geaccepteerd. Controleer de accountgegevens en probeer het opnieuw.","errLimit":"Dit Apple ID heeft de limiet voor apparaten of accounts bereikt.","errPending":"Probeer het over een ogenblik opnieuw.","errUnavailable":"De verliesvrije engine is momenteel niet beschikbaar.","errNetwork":"Kan Apple niet bereiken. Controleer je netwerk en probeer het opnieuw.","acctWait":"Accountverbinding wordt gecontroleerd…","acctOk":"Accountverbinding: verbonden ✓","acctFail":"Accountverbinding: ✗ ","checkWait":"Geselecteerd kwaliteitsniveau wordt gecontroleerd…","checkOk":"Kwaliteitscontrole: ","checkAac":"Kwaliteitscontrole: het AAC-niveau gebruikt de verliesvrije engine niet.","mismatch":"komt niet overeen met het geselecteerde niveau","checkFail":"Kwaliteitscontrole mislukt:","checkUnavailable":"verliesvrije engine niet beschikbaar","checkNotSigned":"verliesvrije engine niet aangemeld","errNotSigned":"niet aangemeld"}
+  };
+  // 语言跟随宿主(host.language() 经 sidecar 状态上报):支持宿主全部界面语言,其余回退英文
+  function pickLang(tag) {
+    var t = String(tag || '').toLowerCase().replace(/_/g, '-');
+    if (!t) return EN;
+    if (t === 'zh' || t === 'zh-cn' || t === 'zh-hans' || t.indexOf('zh-hans-') === 0 || t === 'zh-sg') return ZH;
+    if (t.indexOf('zh') === 0) return I18N['zh-TW'] || ZH;
+    return I18N[t.split('-')[0]] || EN;
+  }
+  var $ = function (id) { return document.getElementById(id); };
+  var S = EN;
+  function applyTexts() {
+    $('h1').textContent = S.title; $('sub').textContent = S.sub;
+    $('lblUser').textContent = S.user; $('lblPass').textContent = S.pass; $('lblCode').textContent = S.code;
+    $('btn1').textContent = S.login; $('btn2').textContent = S.submit; $('back').textContent = S.back;
+    $('done').textContent = S.done;
+  }
+  function setLang(tag) { S = pickLang(tag); applyTexts(); }
+  // 先用浏览器语言兜底(浏览器打开场景);宿主语言经 /amdl/status 上报后覆盖
+  setLang(navigator.language || '');
+
+  var loginId = '';
+  function msg(t) { $('msg').textContent = t || ''; }
+  function busy(on) { $('btn1').disabled = on; $('btn2').disabled = on; }
+  var tier = 'hires';
+  function checkTier() {
+    if (tier === 'aac') return Promise.resolve(S.checkAac);
+    var maxRate = tier === 'hires' ? 192000 : 48000;
+    // 固定测试曲《听见下雨的声音》(944321451,有 Hi-Res/无损/AAC 全档位):只 resolve 不拉流
+    return post('apple-music/amdl/probe', { id: '944321451', maxRate }).then(function (w) {
+      var j = w.j || {};
+      if (j.code === 200) {
+        var khz = j.rate ? (Math.round(j.rate / 100) / 10) + 'kHz' : '?';
+        var got = String(j.codec || '').toUpperCase() + ' ' + khz + '/' + (j.bits || '?') + 'bit';
+        var ok = tier === 'hires' ? j.quality === 'hires' : (j.quality === 'lossless' && j.rate > 0 && j.rate <= 48000);
+        if (ok) return S.checkOk + got + ' ✓';
+        return S.checkOk + got + (j.fallback ? ' (fallback: ' + j.fallback + ')' : '') + ' ✗ ' + S.mismatch;
+      }
+      if (j.code === 503) {
+        return S.checkFail + ' ' + (/AMDL_LOGIN_REQUIRED/.test(String(j.message || '')) ? S.checkNotSigned : S.checkUnavailable);
+      }
+      return S.checkFail + ' ' + (j.message || ('code ' + j.code));
+    }).catch(function () { return S.checkFail + ' ' + S.checkUnavailable; });
+  }
+  function checkAccount() {
+    return post('apple-music/amdl/account', {}).then(function (w) {
+      var j = w.j || {};
+      if (j.code === 200) return S.acctOk;
+      var m = String(j.message || '');
+      if (/^AMDL_UNAVAILABLE|^AMDL_NO_DEV_TOKEN/.test(m)) return S.acctFail + S.errUnavailable;
+      if (/^AMDL_LOGIN_REQUIRED/.test(m)) return S.acctFail + S.errNotSigned;
+      return S.acctFail + (m || ('code ' + j.code));
+    }).catch(function () { return S.acctFail + S.checkUnavailable; });
+  }
+  function mark(el, text) {
+    el.textContent = text;
+    el.className = text.indexOf('✓') >= 0 ? 'ok' : (text.indexOf('✗') >= 0 ? 'bad' : '');
+  }
+  function done() {
+    $('form1').hidden = true; $('form2').hidden = true; msg('');
+    $('done').hidden = false;
+    // 登录成功后在页面里做一次「测试连接」:账号连接 + 音质档位自检(不再另弹 toast)
+    $('acct').hidden = false; $('acct').textContent = S.acctWait; $('acct').className = '';
+    $('check').hidden = false; $('check').textContent = S.checkWait; $('check').className = '';
+    Promise.all([checkAccount(), checkTier()]).then(function (rs) {
+      mark($('acct'), rs[0]);
+      mark($('check'), rs[1]);
+      // 结果停留 ~1.5 秒后再发完成信号(宿主看到 cookie 后最多 0.4 秒关窗)
+      setTimeout(function () {
+        // 宿主 host.webSignIn 等待的完成信号(同源 127.0.0.1 的 cookie);浏览器里无副作用
+        try { document.cookie = 'amdl_login=ok; Path=/; SameSite=Lax'; } catch (e) {}
+        setTimeout(function () { try { window.close(); } catch (e) {} }, 1500);
+      }, 1500);
+    });
+  }
+  function post(path, body) {
+    return fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials: 'omit'
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; });
+    });
+  }
+  function fail(w, twoStep) {
+    var j = w.j || {};
+    var code = (j.error && j.error.code) || '';
+    var m = '';
+    switch (code) {
+      case 'authentication_failed':
+      case 'session_expired':
+      case 'reauth_required': m = S.errAuth; break;
+      case 'invalid_request': m = twoStep ? S.errCode : S.errLogin; break;
+      case 'device_limit_reached':
+      case 'account_limit_reached': m = S.errLimit; break;
+      case 'login_pending':
+      case 'login_not_found': m = S.errPending; break;
+      case 'wrapper_unavailable':
+      case 'wrapper_unauthorized':
+      case 'amdl_unavailable':
+      case 'login_unsupported': m = S.errUnavailable; break;
+      case 'upstream_timeout':
+      case 'upstream_error':
+      case 'amdl_bad_response':
+      case 'amdl_login_failed': m = S.errNetwork; break;
+      default: m = (j.error && j.error.message) || (w.status >= 500 ? S.errNetwork : ('HTTP ' + w.status));
+    }
+    msg(S.fail + ' ' + m);
+  }
+
+  $('form1').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var username = $('username').value.trim();
+    var password = $('password').value;
+    if (!username || !password) { msg(S.needFields); return; }
+    busy(true); msg(S.loggingIn);
+    post('apple-music/amdl/login', { username: username, password: password }).then(function (w) {
+      busy(false);
+      if (w.j && w.j.status === 'logged_in') { done(); return; }
+      if (w.j && w.j.status === 'needs_2fa' && w.j.login_id) {
+        loginId = w.j.login_id;
+        $('form1').hidden = true; $('form2').hidden = false;
+        $('code').value = ''; $('code').focus(); msg(S.codeSent);
+        return;
+      }
+      fail(w);
+    }).catch(function () { busy(false); msg(S.fail + ' ' + S.errNetwork); });
+  });
+
+  $('form2').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var code = $('code').value.trim();
+    if (!code) { msg(S.needCode); return; }
+    busy(true); msg(S.verifying);
+    post('apple-music/amdl/login/2fa', { login_id: loginId, code: code }).then(function (w) {
+      busy(false);
+      if (w.j && w.j.status === 'logged_in') { done(); return; }
+      fail(w, true);
+    }).catch(function () { busy(false); msg(S.fail + ' ' + S.errNetwork); });
+  });
+
+  $('back').addEventListener('click', function () {
+    $('form2').hidden = true; $('form1').hidden = false; msg('');
+  });
+
+  // 打开页面时取当前档位(自检用)与 amdl 状态;已登录则直接显示完成
+  fetch('apple-music/amdl/status', { credentials: 'omit' })
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (j && j.language) setLang(j.language);
+      if (j && j.tier) tier = j.tier;
+      if (j && j.state === 'ready') done();
+    })
+    .catch(function () {});
+})();
+</script>
+</body>
+</html>

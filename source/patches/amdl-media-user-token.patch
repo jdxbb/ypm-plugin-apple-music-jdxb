@@ -1,0 +1,10 @@
+--- a/internal/api/server.go
++++ b/internal/api/server.go
+@@ -293,6 +293,7 @@
+ 		{http.MethodGet, "/api/v1/accounts/{account_id}/subscription", h(s.getAccountSubscription)},
+ 		{http.MethodGet, "/api/v1/accounts/{account_id}/devices", h(s.listAccountDevices)},
+ 		{http.MethodDelete, "/api/v1/accounts/{account_id}/devices/{guid}", h(s.removeAccountDevice)},
++		{http.MethodGet, "/api/v1/amdl/media-user-token", h(s.amdlMediaUserToken)},
+ 		{http.MethodGet, "/api/v1/library-sync", h(s.librarySyncStatus)},
+ 		{http.MethodPost, "/api/v1/library-sync/reset", h(s.librarySyncReset)},
+ 		// The literal status, sync, and download segments are more specific than {kind}.

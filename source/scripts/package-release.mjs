@@ -20,12 +20,17 @@ const dist = join(root, "dist");
 const manifest = JSON.parse(
   await readFile(join(plugin, "plugin.json"), "utf8"),
 );
+const repositoryUrl =
+  typeof manifest.repository === "string"
+    ? manifest.repository
+    : manifest.repository?.url;
 if (
   !/^\d+\.\d+\.\d+$/.test(manifest.version) ||
-  manifest.id !== "jdxb.apple-music" || manifest.author !== "jdxb" || manifest.repository !== undefined
+  manifest.id !== "jdxb.apple-music" || manifest.author !== "jdxb" ||
+  repositoryUrl !== "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb"
 ) {
   throw new Error(
-    "Expected a release version and the jdxb.apple-music plugin identity.",
+    "Expected a release version, the jdxb.apple-music plugin identity and its release repository URL.",
   );
 }
 if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
@@ -78,11 +83,27 @@ const files = [
   "alac.mjs",
   "icon.png",
   "locales/zh-CN.json",
+  "locales/zh-TW.json",
+  "locales/ja.json",
+  "locales/ko.json",
+  "locales/fr.json",
+  "locales/de.json",
+  "locales/es.json",
+  "locales/ru.json",
+  "locales/pt.json",
+  "locales/id.json",
+  "locales/it.json",
+  "locales/tr.json",
+  "locales/vi.json",
+  "locales/th.json",
+  "locales/pl.json",
+  "locales/nl.json",
   "helper/server/server.js",
   "helper/server/mp4.js",
   "helper/server/cbcs-decrypt.js",
   "helper/server/stream-amdl.js",
   "helper/server/amdl-manager.js",
+  "helper/server/login-page.html",
   "helper/server/config.example.json",
   ...helpers,
 ];

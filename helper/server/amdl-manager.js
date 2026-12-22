@@ -41,9 +41,11 @@ async function startAmdl(config) {
   }
   const dataDir = config.amdlDataDir || path.join(config.cacheDir || require('node:os').tmpdir(), 'amdl')
   fs.mkdirSync(dataDir, { recursive: true })
+  // 0.1.19:--no-console 关闭 amdl 自带的全功能 Web 控制台(路由 /console/、/wasm/ 不挂;
+  // 登录走 sidecar 自制极简登录页 → 转发 /api/v1/wrapper/login)
   const child = spawn(
     bin,
-    ['serve', '--listen', '127.0.0.1:0', '--db', path.join(dataDir, 'amdl.db')],
+    ['serve', '--listen', '127.0.0.1:0', '--db', path.join(dataDir, 'amdl.db'), '--no-console'],
     { cwd: dataDir, stdio: ['ignore', 'pipe', 'pipe'] }
   )
   child.stderr.on('data', () => {}) // 防止管道阻塞;日志不落盘

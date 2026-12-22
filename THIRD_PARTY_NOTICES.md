@@ -172,6 +172,17 @@ you may not use these files except in compliance with the License.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 ````
 
+## 0.1.19 开发包 · 2026-12-22
+
+- **amdl 改为带补丁的构建**:基于 amdl v2.7.0(commit `40515b6`)源码,新增一个只读本地端点
+  `GET /api/v1/amdl/media-user-token`(供插件复用 amdl 设备登录取会话);补丁见
+  `source/patches/amdl-media-user-token.patch` 与 `source/patches/amdl-media-user-token.go`,
+  上游源码见 https://github.com/AMDL-Web/apple-music-downloader (v2.7.0, commit `40515b6`)。
+  AGPL-3.0(与本插件同许可);构建:Go 1.27.5、`CGO_ENABLED=0`、`-trimpath`、`-ldflags "-s -w …"`,
+  产物 `helper/amdl/amdl-darwin-arm64`(SHA-256 `9a2ccd50942264bb5cea03ebad556fe410923e1b70e74a6e8e5bd18e6c4ded49`;
+  官方未改原包 SHA-256 `7d30a401…`)。
+- **极简登录页** `helper/server/login-page.html` 为本插件自研(内联资源,无第三方代码)。
+
 ## 0.1.18 开发包 · 2026-12-22
 
 在线 ALAC 解密后端改为 **amdl v2.7.0**(纯 Go 进程内引擎,零 QEMU/零 wrapper):

@@ -18,7 +18,7 @@ const sessionKey = "appleMusicAccount";
 const profileKey = "appleMusicProfile";
 const signedOutManualKey = "appleMusicSignedOutManualToken";
 const versionCacheKey = "appleMusicPluginCacheVersion";
-export const pluginCacheVersion = "0.1.18";
+export const pluginCacheVersion = "0.1.19";
 export const ALL_DATA_CACHE_ROOTS = [
   "home",
   "browse",
@@ -173,6 +173,40 @@ async function waitProfileBriefly(session, generation) {
   }
 }
 
+function storeProfile(session, [social, own]) {
+  const attributes = social.value?.data?.[0]?.attributes;
+  const name = attributes?.name?.trim();
+  const signature =
+    typeof attributes?.bio === "string" ? attributes.bio : undefined;
+  const imageUrl = artworkUrl(
+    attributes?.artwork ?? own.value?.data?.[0]?.attributes?.avatarArtwork,
+    300,
+  );
+  if (
+    name ||
+    imageUrl ||
+    social.status === "fulfilled" ||
+    own.status === "fulfilled"
+  ) {
+    host.storage.set(profileKey, {
+      id: session.id,
+      name,
+      imageUrl,
+      signature,
+      at: Date.now(),
+    });
+  }
+}
+
+/** 资料的两个 amp-api 请求(不依赖已落盘会话;供并行预取用) */
+function profileRequests(userToken) {
+  const signal = AbortSignal.timeout(profileRequestTimeoutMs);
+  return Promise.allSettled([
+    requestApple(checkedApiPath("/v1/me/social-profile").href, { userToken, signal }),
+    requestApple(checkedApiPath("/v1/me/account").href, { userToken, signal }),
+  ]);
+}
+
 async function rememberProfile(session, generation) {
   const kept = host.storage.get(profileKey);
   if (kept?.id === session.id && Date.now() - kept.at < profileKept) return;
@@ -180,33 +214,12 @@ async function rememberProfile(session, generation) {
 
   const client = makeClient(session, generation);
   const job = (async () => {
-    const [social, own] = await Promise.allSettled([
+    const results = await Promise.allSettled([
       client.get("/v1/me/social-profile", { signal: AbortSignal.timeout(profileRequestTimeoutMs) }),
       client.get("/v1/me/account", { signal: AbortSignal.timeout(profileRequestTimeoutMs) }),
     ]);
     if (generation !== sessionGeneration) return;
-    const attributes = social.value?.data?.[0]?.attributes;
-    const name = attributes?.name?.trim();
-    const signature =
-      typeof attributes?.bio === "string" ? attributes.bio : undefined;
-    const imageUrl = artworkUrl(
-      attributes?.artwork ?? own.value?.data?.[0]?.attributes?.avatarArtwork,
-      300,
-    );
-    if (
-      name ||
-      imageUrl ||
-      social.status === "fulfilled" ||
-      own.status === "fulfilled"
-    ) {
-      host.storage.set(profileKey, {
-        id: session.id,
-        name,
-        imageUrl,
-        signature,
-        at: Date.now(),
-      });
-    }
+    storeProfile(session, results);
   })();
   profileRequest = { generation, job };
   const done = () => {
@@ -389,6 +402,44 @@ export async function signIn() {
   const session = commitSignIn(userToken, storefront, { source: "web" });
   const generation = sessionGeneration;
   await waitProfileBriefly(session, generation);
+  return attempt === loginAttempt && generation === sessionGeneration
+    ? asAccount(savedSession())
+    : null;
+}
+
+/** 0.1.19 一次登录:用 amdl 设备登录产出的 media-user-token 建立插件会话(来源 source:"amdl")。 */
+export async function signInWithToken(userToken, { source = "amdl" } = {}) {
+  if (!validUserToken(userToken)) throw error("signIn", "Apple Music didn't sign you in.");
+  const attempt = ++loginAttempt;
+  // 验证会话(取 storefront)与预取资料并行:都是 amp-api 请求,缩短弹窗关闭到登录完成的等待
+  const prefetched = (async () => {
+    const kept = host.storage.get(profileKey);
+    const id = host.crypto.md5(userToken);
+    if (kept?.id === id && Date.now() - kept.at < profileKept) return null;
+    return profileRequests(userToken);
+  })().catch(() => null);
+  const storefront = await verifySession(userToken);
+  if (attempt !== loginAttempt) return null;
+  const session = commitSignIn(userToken, storefront, { source });
+  const generation = sessionGeneration;
+  let timer;
+  let results = null;
+  try {
+    results = await Promise.race([
+      prefetched,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), signInProfileTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (results && attempt === loginAttempt && generation === sessionGeneration) {
+    const kept = host.storage.get(profileKey);
+    if (!(kept?.id === session.id && Date.now() - kept.at < profileKept)) {
+      storeProfile(session, results);
+    }
+  }
   return attempt === loginAttempt && generation === sessionGeneration
     ? asAccount(savedSession())
     : null;
