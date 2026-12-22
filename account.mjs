@@ -18,7 +18,7 @@ const sessionKey = "appleMusicAccount";
 const profileKey = "appleMusicProfile";
 const signedOutManualKey = "appleMusicSignedOutManualToken";
 const versionCacheKey = "appleMusicPluginCacheVersion";
-export const pluginCacheVersion = "0.1.19";
+export const pluginCacheVersion = "0.2.0";
 export const ALL_DATA_CACHE_ROOTS = [
   "home",
   "browse",
@@ -465,7 +465,10 @@ export async function testConnection({ settings = {} } = {}) {
         "That isn't a media-user-token. Paste the value of the media-user-token cookie.",
       );
     }
-    await verifySession(manualToken);
+    const storefront = await verifySession(manualToken);
+    // 0.1.19:点「测试连接」同时完成登录(建立 manual 会话);保存设置后宿主刷新账号即显示已登录
+    const session = commitSignIn(manualToken, storefront, { source: "manual" });
+    void rememberProfile(session, sessionGeneration).catch(() => {});
     return host.t("Apple Music account connection succeeded.");
   }
   const session = savedSession();

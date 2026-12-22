@@ -1,6 +1,6 @@
 # <img src="icon.png" width="38" alt=""> Apple Music (jdxb) for YesPlayMusic
 
-[简体中文](README.md) · **English**　|　[Download 0.1.19](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip)
+[简体中文](README.md) · **English**　|　[Download 0.2.0](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip)
 
 Listen to Apple Music in YesPlayMusic, browse your library, and follow the original lyrics and a translation as the song plays. The plugin looks for existing translations first. When none are available, you can use machine translation or let one AI model try first.
 
@@ -28,10 +28,10 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 If the repository link fails, paste this direct package URL into the same dialog.
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip
 ```
 
-Look for **Apple Music (jdxb)** version **0.1.19** in your plugin list. The **Updates** section of the plugin’s settings dialog lets you turn on **automatic updates** (off by default; once on, the app checks about 10 seconds after launch and then every 6 hours, and downloads and installs a new version in the background). On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
+Look for **Apple Music (jdxb)** version **0.2.0** in your plugin list. The **Updates** section of the plugin’s settings dialog lets you turn on **automatic updates** (off by default; once on, the app checks about 10 seconds after launch and then every 6 hours, and downloads and installs a new version in the background). On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
 
 ### 2. Enable playback helpers
 
@@ -43,7 +43,7 @@ The plugin uses bundled programs for playback, audio processing and local transl
 ### 3. Select the music source and sign in
 
 1. Click your sidebar avatar and select **Apple Music (jdxb)** from the music sources.
-2. Click **Sign In**: the plugin's minimal sign-in page opens in a small window. Enter your Apple ID and password (and a two-step verification code if asked). **One sign-in sets up both the account session and online lossless decryption**; when it succeeds the window shows the account connection and quality-tier self-check results (for example `ALAC 96kHz/24bit ✓`), stays briefly, then closes and the app shows “Signed in as …”. Leave **Media User Token** blank for the normal sign-in flow.
+2. Click **Sign In**: the plugin's minimal sign-in page opens in a small window. Enter your Apple ID and password (and a two-step verification code if asked). **One sign-in sets up both the account session and online lossless decryption**; when it succeeds the window shows the account connection and quality-tier self-check results (for example `ALAC 96kHz/24bit ✓`), stays briefly, then closes and the app shows “Signed in as …”. Leave **Media User Token** blank for the normal sign-in flow. If you only have a `media-user-token` cookie from music.apple.com: paste it into **Media User Token** in Plugin Settings, then click **Test Connection** (or **Save**) to sign in the account — **this signs in the account only and cannot use online lossless (lossless tiers fall back to AAC)**. For lossless, sign out, clear **Media User Token**, save, and click **Sign In** to use the sign-in window above (one sign-in covers both the account and online lossless decryption).
 3. Search for an artist such as `RADWIMPS` and play a familiar song you have access to. Once you hear audio and see the playback position advance, set up lyrics.
 
 ![Search results for RADWIMPS in the English interface, including songs, albums and artists](screenshots/en-search.png)
@@ -155,7 +155,9 @@ Subscription catalog songs can stream lossless audio: the plugin fetches FairPla
 
 ### Privacy and known limitations
 
-Smart matching may send song metadata to other services. Online translation sends lyrics for translation. To reduce external requests, choose **Official only** and turn off automatic translation. Listening history sync is off by default. The plugin reads current track information to decide whether AI can run. The host saves API keys in a local settings file. Password fields only mask the display. Keep settings files, sign-in tokens, caches and screenshots containing credentials private.
+Smart matching may send song metadata to other services. Online translation sends lyrics for translation. To reduce external requests, choose **Official only** and turn off automatic translation. Listening history sync is on by default and can be turned off in Plugin Settings. The plugin reads current track information to decide whether AI can run. The host saves API keys in a local settings file. Password fields only mask the display. Keep settings files, sign-in tokens, caches and screenshots containing credentials private.
+
+During real use (search or playback), the plugin sends at most one anonymous heartbeat per day: a random install ID, the plugin version and the platform (darwin / windows / linux), used only to count active devices and version distribution. The heartbeat contains no account, token, song, lyrics, settings or API key, and the server does not store IP addresses.
 
 The lossless and Hi-Res tiers (bundled amdl engine) are macOS arm64 only for now; other platforms fall back to AAC. Playback helpers may cache playback authorization data; the amdl sign-in session lives in its own database under the plugin data directory, and the plugin code never sees the password. Back up playlists before editing duplicate entries. If an edit times out, refresh and check the result before retrying. To [report a problem](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues), include the operating system, app and plugin versions, steps to reproduce and a redacted error message.
 

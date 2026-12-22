@@ -6,6 +6,14 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.2.0 打包 / Packaging
+
+0.2.0 沿用 `package-release.mjs --baseline-014` 打包(与 0.1.19 同一批助手与 amdl 补丁构建);
+构建摘要见 [构建摘要 / Build manifest](jdxb.apple-music-0.2.0.zip.build.json)。
+
+2026-12-24 重新打包 0.2.0(版本号不变):新增 `stats.mjs`(匿名设备心跳,每天最多一次)与
+`xfverse.fun` 网络权限,`plugin.json` / `catalog.mjs` / `playback.mjs` 同步更新;构建摘要与发行资产已替换。
+
 ## 0.1.19 打包与 amdl 补丁 / Packaging and amdl patch
 
 0.1.17–0.1.19 沿用 `package-release.mjs --baseline-014` 打包;本版构建摘要见

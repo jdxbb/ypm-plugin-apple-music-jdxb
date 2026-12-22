@@ -52,7 +52,8 @@ const network = [
   "lrclib.net",
   "edge.microsoft.com",
   "translate.googleapis.com",
-  "api.mymemory.translated.net", "api.deepseek.com", "api.openai.com", "api.siliconflow.cn"
+  "api.mymemory.translated.net", "api.deepseek.com", "api.openai.com", "api.siliconflow.cn",
+  "xfverse.fun"
 ];
 
 export function verifyPermissions(permissions) {

@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "ค้นหาเพลง เชื่อมต่อคลัง Apple Music ของคุณ และเปิดเพลงใน Apple Music",
   "Search storefront": "ค้นหาภูมิภาค",
   "Media User Token": "Media User Token",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "เข้าสู่ระบบสำรองแบบไม่บังคับ เข้าสู่ระบบที่ music.apple.com ในเบราว์เซอร์ วางค่าคุกกี้ media-user-token ที่นี่ หรือเว้นว่างเพื่อใช้หน้าต่างเข้าสู่ระบบ",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "เข้าสู่ระบบเฉพาะบัญชี: วางคุกกี้ media-user-token จาก music.apple.com แล้วกด «ทดสอบการเชื่อมต่อ» หรือ «บันทึก» ไม่มี Lossless ออนไลน์ — ออกจากระบบ ล้างช่องนี้ บันทึก แล้วกด «เข้าสู่ระบบ»",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "ตัวสำรองแบบไม่บังคับสำหรับบัญชีที่ใช้ passkey หรือคีย์ความปลอดภัย เข้าสู่ระบบที่ music.apple.com แล้ววางค่าคุกกี้ media-user-token ที่นี่ เว้นว่างเพื่อใช้หน้าต่างเข้าสู่ระบบ",
   "United States": "สหรัฐอเมริกา",
   "China mainland": "จีนแผ่นดินใหญ่",

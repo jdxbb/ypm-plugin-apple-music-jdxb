@@ -1,7 +1,7 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.1.19",
+  "version": "0.2.0",
   "author": "jdxb",
   "repository": "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
   "icon": "icon.png",
@@ -54,7 +54,8 @@
       "api.mymemory.translated.net",
       "api.deepseek.com",
       "api.openai.com",
-      "api.siliconflow.cn"
+      "api.siliconflow.cn",
+      "xfverse.fun"
     ],
     "process": [
       "bin/amhelper",
@@ -79,6 +80,7 @@
       "key": "listeningHistory",
       "label": "Sync listening history",
       "type": "boolean",
+      "default": "true",
       "help": "Send qualified listens from this Apple Music source to Apple. Available in YesPlayMusic 3.1 and later."
     },
     {
@@ -86,6 +88,7 @@
       "label": "Search storefront",
       "help": "Use your account’s storefront by default. Pasted links use their own storefront first.",
       "type": "select",
+      "default": "auto",
       "options": [
         {
           "value": "auto",
@@ -145,7 +148,7 @@
       "key": "mediaUserToken",
       "label": "Media User Token",
       "type": "text",
-      "help": "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window."
+      "help": "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In."
     },
     {
       "key": "audioPolicy",

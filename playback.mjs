@@ -7,6 +7,7 @@ import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
 import { probeUpload } from "./alac.mjs";
 import { beginStream, drainResponse } from "./net-guard.mjs";
+import { noteActive } from "./stats.mjs";
 
 function policy() {
   return resolvePolicy(host.setting("audioPolicy"));
@@ -741,6 +742,7 @@ export async function stream({ id }) {
   if (!isCatalogSong(id) && !isLibrarySong(id)) {
     throw error("unavailable", "Apple Music won't play this song");
   }
+  noteActive();
   const releaseStream = beginStream();
   try {
     const mode = policy();

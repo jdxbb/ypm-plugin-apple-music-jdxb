@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "Encontre músicas, conecte sua biblioteca do Apple Music e abra faixas no Apple Music.",
   "Search storefront": "Pesquisar região",
   "Media User Token": "Token de usuário de mídia",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "Login alternativo opcional. Entre em music.apple.com em um navegador, cole aqui o valor do cookie media-user-token ou deixe vazio para usar a janela de login.",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "Login apenas da conta: cole o cookie media-user-token do music.apple.com e clique em «Testar conexão» ou «Salvar». Sem perdas online — saia, limpe este campo, salve, «Entrar».",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "Alternativa opcional para contas que usam chave de acesso ou chave de segurança. Entre em music.apple.com e cole aqui o valor do cookie media-user-token. Deixe vazio para usar a janela de login.",
   "United States": "Estados Unidos",
   "China mainland": "China continental",

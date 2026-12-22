@@ -1,6 +1,6 @@
 # <img src="icon.png" width="38" alt=""> Apple Music（jdxb）for YesPlayMusic
 
-**简体中文** · [English](README.en.md)　｜　[下载 0.1.19](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip)
+**简体中文** · [English](README.en.md)　｜　[下载 0.2.0](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip)
 
 在 YesPlayMusic 里听 Apple Music、浏览自己的资料库，让歌词原文和译文跟着音乐一起滚动。插件会优先使用已有的平台译文。没有合适译文时，你可以选择普通机翻，或让一个 AI 模型先试译。
 
@@ -28,10 +28,10 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 如果仓库地址无法识别，把下面的安装包直链粘贴到同一个输入框。
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/jdxb.apple-music-0.1.19.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip
 ```
 
-安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.1.19**。插件的设置弹窗「更新」一栏可以打开**自动更新**（默认关闭；打开后应用启动约 10 秒检查一次，之后每 6 小时检查，有新版本会在后台下载安装）。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
+安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.2.0**。插件的设置弹窗「更新」一栏可以打开**自动更新**（默认关闭；打开后应用启动约 10 秒检查一次，之后每 6 小时检查，有新版本会在后台下载安装）。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
 
 ### 2. 打开播放权限
 
@@ -43,7 +43,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.19/j
 ### 3. 切换音乐源并登录
 
 1. 点击侧栏头像，在音乐源菜单选择 **Apple Music（jdxb）**。
-2. 点击 **登录**：会弹出插件自带的**极简登录页**小窗口，输入 Apple ID 和密码（需要时再输入两步验证码）。**一次登录即可同时完成账号会话和在线无损解密**；登录成功后弹窗里直接显示「账号连接」和当前档位的「音质自检」结果（如 `ALAC 96kHz/24bit ✓`），停留片刻后自动关窗，软件界面提示「已登录为 …」。正常使用时「媒体用户令牌」留空。
+2. 点击 **登录**：会弹出插件自带的**极简登录页**小窗口，输入 Apple ID 和密码（需要时再输入两步验证码）。**一次登录即可同时完成账号会话和在线无损解密**；登录成功后弹窗里直接显示「账号连接」和当前档位的「音质自检」结果（如 `ALAC 96kHz/24bit ✓`），停留片刻后自动关窗，软件界面提示「已登录为 …」。正常使用时「媒体用户令牌」留空。如果只有 music.apple.com 的 `media-user-token` cookie：把它粘贴到插件设置的「媒体用户令牌」，再点「测试连接」（或「保存」）即可登录账号——**此方式仅能登录账号，不能使用在线无损（无损档会自动回退 AAC）**。要用无损，请先**退出登录**，清空「媒体用户令牌」并保存，再点「登录」，用上面的极简登录窗口登录一次（该方式同时完成账号与在线无损解密）。
 3. 搜索一首有权播放的歌曲，例如搜索 `RADWIMPS` 后点一首熟悉的歌。能听到声音、进度条持续前进，就可以设置歌词了。
 
 ![中文实机截图，搜索 RADWIMPS 后的歌曲、专辑和艺人结果](screenshots/zh-search.png)
@@ -155,7 +155,9 @@ AI 只完成部分行时，普通机翻可以接手剩余行。下图展示 GLM 
 
 ### 隐私与已知限制
 
-智能匹配可能向第三方发送歌曲信息，联网翻译会发送待译歌词。希望减少外部请求时，选「仅官方歌词」并关闭自动翻译。收听记录同步默认关闭。插件读取当前曲目信息来判断是否允许 AI 翻译。密钥保存在宿主本机设置文件中，密码框只遮挡显示。不要分享设置文件、登录令牌、缓存或含凭据的截图。
+智能匹配可能向第三方发送歌曲信息，联网翻译会发送待译歌词。希望减少外部请求时，选「仅官方歌词」并关闭自动翻译。收听记录同步默认开启，可在插件设置中关闭。插件读取当前曲目信息来判断是否允许 AI 翻译。密钥保存在宿主本机设置文件中，密码框只遮挡显示。不要分享设置文件、登录令牌、缓存或含凭据的截图。
+
+插件在真实使用（搜索或播放取流）时，每天最多发送一次匿名心跳：随机生成的安装 ID、插件版本和平台（darwin / windows / linux），只用于统计活跃设备与版本分布。心跳不包含账号、令牌、歌曲、歌词、设置或 API 密钥，服务端不保存 IP。
 
 在线无损与高解析度档（内置 amdl 引擎）目前随包仅支持 macOS arm64；其他平台自动回退 AAC。播放助手可能缓存播放授权信息；amdl 的登录态保存在插件数据目录下的独立数据库中，插件代码不接触密码。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
 

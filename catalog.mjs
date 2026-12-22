@@ -2,6 +2,7 @@ import { accountStorefront, onSessionReset, personalClient, publicCatalog } from
 import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { isCatalogSong, toItem, toTracks } from "./models.mjs";
 import { pageOffset, visiblePages } from "./pagination.mjs";
+import { noteActive } from "./stats.mjs";
 
 const musicOrigin = "https://music.apple.com";
 const results = visiblePages();
@@ -72,6 +73,7 @@ export async function search({ query = "", kind = "tracks", offset = 0 } = {}) {
   const empty = type ? { [kind]: [], more: false } : { more: false };
   if (!type || !term) return empty;
 
+  noteActive();
   offset = pageOffset(offset);
   const scoped = libraryScope.exec(term);
   if (scoped) {

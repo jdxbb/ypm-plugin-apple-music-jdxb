@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "尋找歌曲、連結你的 Apple Music 音樂庫，並在 Apple Music 中開啟曲目。",
   "Search storefront": "搜尋商店地區",
   "Media User Token": "媒體使用者權杖",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "選用備用登入。在瀏覽器登入 music.apple.com 後，貼上 media-user-token Cookie 的值；留空則使用登入視窗。",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "可選僅帳號登入:將 music.apple.com 的 media-user-token Cookie 值貼到這裡,再點「測試連線」(或「儲存」)。此方式不含線上無損;要無損請登出、清空本欄並儲存,再點「登入」。留空則使用登入視窗。",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "使用通行密鑰或安全金鑰的帳號可選用此項。先在 music.apple.com 登入，再貼上 media-user-token Cookie 的值。留空則使用登入視窗。",
   "United States": "美國",
   "China mainland": "中國大陸",

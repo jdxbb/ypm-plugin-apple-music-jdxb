@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "Şarkı bulun, Apple Music kitaplığınızı bağlayın ve parçaları Apple Music'te açın.",
   "Search storefront": "Mağaza bölgesi ara",
   "Media User Token": "Medya Kullanıcı Belirteci",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "İsteğe bağlı yedek giriş. Tarayıcıda music.apple.com adresinde oturum açıp media-user-token çerez değerini buraya yapıştırın veya giriş penceresini kullanmak için boş bırakın.",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "Yalnızca hesap: music.apple.com media-user-token çerezini yapıştırıp «Bağlantıyı test et» veya «Kaydet». Çevrimiçi kayıpsız yok — çıkış yapın, alanı temizleyip kaydedin, «Giriş yap».",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "Geçiş anahtarı veya güvenlik anahtarı kullanan hesaplar için isteğe bağlı yedek. music.apple.com adresinde oturum açın, ardından media-user-token çerez değerini buraya yapıştırın. Giriş penceresini kullanmak için boş bırakın.",
   "United States": "ABD",
   "China mainland": "Çin Anakarası",

@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "곡을 찾고 Apple Music 보관함을 연결하며, Apple Music에서 트랙을 여세요.",
   "Search storefront": "스토어프런트 검색",
   "Media User Token": "미디어 사용자 토큰",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "선택적 대체 로그인. 브라우저에서 music.apple.com에 로그인한 뒤 media-user-token 쿠키 값을 여기에 붙여넣으세요. 비워 두면 로그인 창을 사용합니다.",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "계정 전용 로그인: music.apple.com의 media-user-token 쿠키를 붙여넣고 「연결 테스트」 또는 「저장」. 온라인 무손실 불가 — 로그아웃 후 이 칸을 비우고 저장한 뒤 「로그인」.",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "패스키나 보안 키를 사용하는 계정을 위한 선택적 대체 수단입니다. music.apple.com에 로그인한 뒤 media-user-token 쿠키 값을 여기에 붙여넣으세요. 비워 두면 로그인 창을 사용합니다.",
   "United States": "미국",
   "China mainland": "중국 본토",

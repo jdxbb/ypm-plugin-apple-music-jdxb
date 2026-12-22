@@ -6,7 +6,7 @@
   "Find songs, connect your Apple Music library, and open tracks in Apple Music.": "Temukan lagu, hubungkan pustaka Apple Music Anda, dan buka trek di Apple Music.",
   "Search storefront": "Cari storefront",
   "Media User Token": "Token Pengguna Media",
-  "Optional fallback login. Sign in at music.apple.com in a browser, paste the media-user-token cookie value here, or leave empty to use the sign-in window.": "Login cadangan opsional. Masuk ke music.apple.com di browser, tempel nilai cookie media-user-token di sini, atau kosongkan untuk menggunakan jendela masuk.",
+  "Account-only login: paste the media-user-token cookie from music.apple.com, then Test Connection or Save. No online lossless — for lossless sign out, clear this field, save, then Sign In.": "Login akun saja: tempel cookie media-user-token dari music.apple.com lalu klik «Uji Koneksi» atau «Simpan». Tanpa lossless online — untuk lossless, keluar, kosongkan kolom ini, simpan, lalu «Masuk». Kosong = jendela masuk.",
   "Optional fallback for accounts that use a passkey or security key. Sign in at music.apple.com, then paste the media-user-token cookie value here. Leave it empty to use the sign-in window.": "Cadangan opsional untuk akun yang menggunakan passkey atau kunci keamanan. Masuk ke music.apple.com, lalu tempel nilai cookie media-user-token di sini. Kosongkan untuk menggunakan jendela masuk.",
   "United States": "Amerika Serikat",
   "China mainland": "Tiongkok Daratan",
