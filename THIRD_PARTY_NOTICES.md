@@ -172,6 +172,15 @@ you may not use these files except in compliance with the License.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 ````
 
+## 0.1.18 开发包 · 2026-12-22
+
+在线 ALAC 解密后端改为 **amdl v2.7.0**(纯 Go 进程内引擎,零 QEMU/零 wrapper):
+
+- 随包分发:`helper/amdl/amdl-darwin-arm64`(官方 release 资产 `amdl_v2.7.0_darwin_arm64.tar.gz`,SHA-256 `4bbc7d28282b33154be00c6990d4a0274d82c4ced6f8af76ff7f7058c6a84633`,构建 commit `40515b66`);
+- 上游:[AMDL-Web/apple-music-downloader](https://github.com/AMDL-Web/apple-music-downloader)(v2.7.0),**AGPL-3.0**(与本插件同许可,兼容随包分发);源码快照见 `资料/参考实现/amdl-web-v2.7.0`;
+- 引擎库 [SyngUp/amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 为 amdl 的 Go 依赖,许可随上游构建树;
+- 登录凭据仅存于 amdl 私有数据目录(插件数据目录下 amdl.db,权限 700/600),插件与 sidecar 不接触密码/两步验证码。
+
 ## 0.1.15 开发包 · 2026-12-22
 
 jdxb 增加可选的 DeepSeek、OpenAI、硅基流动歌词翻译客户端、设置及缓存隔离。使用 HTTPS 接口，未嵌入模型、密钥或第三方 SDK。保留原有助手、许可及归属。

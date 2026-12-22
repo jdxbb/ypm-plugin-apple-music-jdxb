@@ -1,6 +1,6 @@
 # <img src="icon.png" width="38" alt=""> Apple Music（jdxb）for YesPlayMusic
 
-**简体中文** · [English](README.en.md)　｜　[下载 0.1.17](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip)
+**简体中文** · [English](README.en.md)　｜　[下载 0.1.18](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip)
 
 在 YesPlayMusic 里听 Apple Music、浏览自己的资料库，让歌词原文和译文跟着音乐一起滚动。插件会优先使用已有的平台译文。没有合适译文时，你可以选择普通机翻，或让一个 AI 模型先试译。
 
@@ -27,10 +27,10 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 如果仓库地址无法识别，把下面的安装包直链粘贴到同一个输入框。
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip
 ```
 
-安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.1.17**。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
+安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.1.18**。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
 
 ### 2. 打开播放权限
 
@@ -118,37 +118,33 @@ AI 只完成部分行时，普通机翻可以接手剩余行。下图展示 GLM 
 
 ## 在线无损与高解析度
 
-订阅目录歌曲支持在线无损流式播放：插件经增强 HLS 获取 FairPlay 加密的 ALAC 流，由本地解密后端换发密钥并流式解密，以渐进式 MP4 交给播放器直放。
+订阅目录歌曲支持在线无损流式播放：插件经增强 HLS 获取 FairPlay 加密的 ALAC 流，由**随插件内置的 amdl 引擎**在进程内解密并输出渐进式 MP4 给播放器直放——**无需安装任何外部程序（不需要 QEMU/虚拟机）**。
 
 - **三档音质**（设置 → 插件 → Apple Music（jdxb）→ 音质）：
-  - 高质量（AAC）：目录曲目使用 AAC 256kbps，无需解密后端；
+  - 高质量（AAC）：目录曲目使用 AAC 256kbps，无需解密引擎；
   - 无损（ALAC 最高 24bit/48kHz，默认）：母带≤48kHz 时按其原生规格播放；
   - 高解析度无损（ALAC 最高 24bit/192kHz）：Hi-Res 母带按最高可用规格（实测 96kHz/24bit）播放。
 - **缓存策略**：从高向低切档时，若已有完整的高档缓存则直接播放；从低向高切档自动失效缓存并重新取流。
-- **解密后端（wrapper-lite）**：无损与高解析度档需要本地解密后端在 `http://127.0.0.1:12340` 提供密钥；AAC 档不需要。后端不在插件包内，需要单独部署一次：
-  1. 获取 `wrapper-lite-qemu`（随参考项目的 `wrapper-runtime/` 分发）；
-  2. 首次运行 `./wrapper-lite-qemu --login 你的AppleID:密码` 完成登录（含两步验证），登录态保存在本机后端数据目录；
-  3. 以后每次运行 `./wrapper-lite-qemu` 常驻即可；插件设置里的「测试连接」可随时确认后端状态。
-  后续版本计划内置解密引擎，不再需要此步骤。
-- **平台状态**：解密核心（Node + WebAssembly）跨平台；解密后端预编译产物目前仅 **macOS arm64 经实测**，其他平台（Linux x86_64/aarch64、Windows x86_64）有上游构建产物但未经本插件验证。
+- **登录一次即可**：首次使用在插件设置里点「测试连接」，浏览器会自动打开 amdl 本地控制台，用 Apple ID 和两步验证登录一次（登录态保存在插件数据目录，以后无需再登录）。控制台也可用于退出登录。
+- **平台状态**：随包内置的 amdl 引擎目前为 **macOS arm64**；其他平台的无损档暂不可用（自动回退 AAC）。
 
 ## 常见问题
 
 | 现象 | 先检查这里 |
 | --- | --- |
-| 可以搜索，无法播放 | 确认已登录正确账号，打开「运行本机程序」并保存，先试「高质量（AAC）」档排除解密后端问题 |
+| 可以搜索，无法播放 | 确认已登录正确账号，打开「运行本机程序」并保存，先试「高质量（AAC）」档排除 amdl 引擎问题 |
 | 只有原文 | 核对通用设置的歌词来源和显示内容，再查插件的译文语言和自动翻译模式 |
 | 填了 Key 仍显示普通机翻 | 检查平台是否已有部分译文、模型与 Key 是否对应。快速切歌时可能沿用缓存，换一首新歌试试 |
 | 显示「纯音乐」或「暂无歌词」 | 前者表示识别到器乐版本，后者表示当前检索未找到歌词。跨源匹配未命中时会交回原音乐源 |
-| 无损档无声或自动回退 AAC | 在插件设置点「测试连接」查看解密后端状态；未部署或未登录时按「在线无损与高解析度」一节的步骤处理 |
+| 无损档无声或自动回退 AAC | 在插件设置点「测试连接」查看 amdl 状态；未登录时会自动打开 amdl 控制台，登录一次即可 |
 | 更新插件 | 用上方链接重新安装并核对版本与权限。已安装早期同版本测试包时也请重新安装 |
 
 ### 隐私与已知限制
 
 智能匹配可能向第三方发送歌曲信息，联网翻译会发送待译歌词。希望减少外部请求时，选「仅官方歌词」并关闭自动翻译。收听记录同步默认关闭。插件读取当前曲目信息来判断是否允许 AI 翻译。密钥保存在宿主本机设置文件中，密码框只遮挡显示。不要分享设置文件、登录令牌、缓存或含凭据的截图。
 
-在线无损与高解析度档的实测范围为 macOS arm64，其他平台未验证。播放助手可能缓存播放授权信息；解密后端的登录态保存在本机后端数据目录，不经过插件。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
+在线无损与高解析度档（内置 amdl 引擎）目前随包仅支持 macOS arm64；其他平台自动回退 AAC。播放助手可能缓存播放授权信息；amdl 的登录态保存在插件数据目录下的独立数据库中，插件代码不接触密码。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
 
 ---
 
-本项目为独立第三方插件，与 Apple 和 YesPlayMusic 官方无隶属关系。基于 [Seeridia 的插件](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) 和 [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，歌词相关实现使用 [Lyrimuse](https://github.com/Yudaotor/lyrimuse) 和 [OpenCC](https://github.com/BYVoid/OpenCC) 的成果，在线无损解密使用 [Temari](https://github.com/SyngUp/Temari)(FairPlay WebAssembly)与 wrapper-lite 解密后端的成果。Apple Music 名称和图标归 Apple 所有。[AGPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [源码与构建材料](source/README.md)
+本项目为独立第三方插件，与 Apple 和 YesPlayMusic 官方无隶属关系。基于 [Seeridia 的插件](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) 和 [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，歌词相关实现使用 [Lyrimuse](https://github.com/Yudaotor/lyrimuse) 和 [OpenCC](https://github.com/BYVoid/OpenCC) 的成果，在线无损解密使用 [amdl](https://github.com/AMDL-Web/apple-music-downloader) 的成果。Apple Music 名称和图标归 Apple 所有。[AGPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [源码与构建材料](source/README.md)

@@ -288,7 +288,7 @@ async function register(state, command, path, payload, timeout) {
 
 // ---------------------------------------------------------------------------
 // 在线 ALAC:amserver sidecar 作为第二个授权外部进程(amhelper 生命周期同款)。
-// 无损档先经 songUrl 预检(sidecar 内部 plan + wrapper 检查),宿主拉流前即可
+// 无损档先经 amdl songUrl 预检(sidecar 内部 resolve + 全曲计划),宿主拉流前即可
 // 决定回退;prefer 记录降级原因,strict 直接失败。
 // ---------------------------------------------------------------------------
 
@@ -299,7 +299,6 @@ function alacHelperAttempt(state) {
     state.alacHelper = helper;
     helper.ready = startHelper(state, helper, "bin/amserver", {
       cacheDir: `${host.dataDir}/amserver-cache`,
-      quality: "alac",
       storefront: state.account.storefront
     });
     return helper;
@@ -313,33 +312,29 @@ async function registerSongUrl(state, id, maxRate) {
     const base = await helper.ready;
     checkAccount(state);
     try {
-      const response = await fetch(`${base}/apple-music/songUrl`, {
+      const post = (path) => fetch(`${base}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, maxRate }),
         signal: AbortSignal.timeout(20000)
       });
+      // 0.1.18:amdl 唯一后端(无 wrapper/QEMU);失败即按语义回退 AAC
+      const response = await post("/apple-music/amdl/songUrl");
       const body = (await response.json().catch(() => null)) ?? {};
       checkAccount(state);
       if (state.alacHelper !== helper) throw new Error("Sidecar exited");
       if (!response.ok || body.code !== 200) {
         const message = String(body?.message ?? "");
-        if (message.startsWith("NO_LOSSLESS_VARIANT") || message.startsWith("STREAM_NOT_ALAC")) {
+        if (message.startsWith("AMDL_LOGIN_REQUIRED")) {
           throw Object.assign(
-            error("unavailable", "This catalog song has no lossless stream."),
-            { noLossless: true }
+            error("setup", "Online lossless needs an amdl sign-in. Use the connection test in the plugin settings to open its console."),
+            { amdlLogin: true }
           );
         }
-        if (message.startsWith("WRAPPER_DOWN")) {
+        if (message.startsWith("AMDL_UNAVAILABLE")) {
           throw Object.assign(
-            error("setup", "Online lossless needs the decryption wrapper. Use AAC quality or deploy wrapper-lite as described in the plugin settings."),
-            { wrapperDown: true }
-          );
-        }
-        if (message.startsWith("WRAPPER_LOGIN_REQUIRED")) {
-          throw Object.assign(
-            error("setup", "The decryption wrapper is not signed in. Use the connection test in the plugin settings to open its login page."),
-            { wrapperLogin: true }
+            error("setup", "The amdl backend is unavailable on this platform. Use AAC quality."),
+            { amdlUnavailable: true }
           );
         }
         throw error("failed", "The online lossless helper could not prepare this song.");
@@ -348,7 +343,7 @@ async function registerSongUrl(state, id, maxRate) {
     } catch (cause) {
       checkAccount(state);
       if (state.alacHelper !== helper && attempt === 0) continue;
-      if (cause?.noLossless || cause?.wrapperDown || cause?.wrapperLogin) throw cause;
+      if (cause?.amdlLogin || cause?.amdlUnavailable) throw cause;
       throw error("failed", "The online lossless helper could not prepare this song.");
     }
   }
@@ -369,7 +364,7 @@ function losslessDisable(state, milliseconds, reason) {
   state.losslessSkipReason = reason;
 }
 
-/** 设置页「测试连接」:检测 sidecar + wrapper 状态,返回 { base, wrapperState }。 */
+/** 设置页「测试连接」:检测 sidecar + amdl 状态,返回 { base, amdlState, amdlUrl }。 */
 export async function losslessStatus() {
   const account = playbackClient();
   if (!playback ||
@@ -383,12 +378,24 @@ export async function losslessStatus() {
   const helper = alacHelperAttempt(state);
   const base = await helper.ready;
   checkAccount(state);
+  // 0.1.18:amdl 唯一后端;状态就绪即解除 5 分钟跳过窗口(刚登录立即生效)
+  // 首次调用可能触发 amdl 惰性拉起(冷启动),给 15s 上限
   const response = await fetch(`${base}/apple-music/status`, {
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(15000)
   });
   checkAccount(state);
   const body = (await response.json().catch(() => null)) ?? {};
-  return { base, wrapperState: body.wrapperState, status: body.status };
+  const amdlState = body.amdlState ?? "down";
+  if (amdlState === "ready") {
+    state.losslessSkipUntil = 0;
+    state.losslessSkipReason = "";
+  }
+  return {
+    base,
+    amdlState,
+    amdlUrl: body.amdlUrl ?? null,
+    status: body.status
+  };
 }
 
 function remember(state, id, song) {
@@ -629,7 +636,7 @@ export async function stream({ id }) {
     if (mode !== "aac" && isCatalogSong(id)) {
       if (state.losslessSkipUntil > Date.now()) {
         console.log(
-          `[playback] ${id} skipping online lossless (wrapper unavailable): ` +
+          `[playback] ${id} skipping online lossless (backend unavailable): ` +
           `${state.losslessSkipReason}`
         );
       } else {
@@ -646,7 +653,7 @@ export async function stream({ id }) {
         } catch (cause) {
           checkAccount(state);
           if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
-          if (cause?.wrapperDown || cause?.wrapperLogin) {
+          if (cause?.amdlLogin || cause?.amdlUnavailable) {
             losslessDisable(state, 5 * 60 * 1000, cause.message);
           }
           console.log(

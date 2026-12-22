@@ -1,9 +1,5 @@
 {
   "port": 41831,
-  "amdlPath": "",
-  "liteServer": "http://127.0.0.1:12340",
-  "quality": "alac",
   "cacheDir": "",
-  "storefront": "us",
-  "proxy": ""
+  "storefront": "cn"
 }

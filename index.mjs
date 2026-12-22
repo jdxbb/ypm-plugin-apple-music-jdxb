@@ -16,28 +16,31 @@ export { scrobble } from "./activity.mjs";
 import { losslessStatus, stream } from "./playback.mjs";
 export { stream };
 
-/** 设置弹窗「测试连接」:账号连通性 + 在线无损(wrapper)状态与登录引导。 */
+/** 设置弹窗「测试连接」:账号连通性 + 在线无损(amdl)状态与登录引导。 */
 export async function testConnection({ settings = {} } = {}) {
   const ok = await accountConnection({ settings });
   let suffix;
   try {
     const status = await losslessStatus();
-    if (status.wrapperState === "ready") {
-      suffix = host.t(" Online lossless: wrapper ready.");
-    } else if (status.wrapperState === "login-required") {
-      host.openURL(`${status.base}/login`);
+    if (status.amdlState === "ready") {
+      suffix = host.t(" Online lossless: amdl ready.");
+    } else if (status.amdlState === "login-required" && status.amdlUrl) {
+      // amdl 内置 Web 控制台完成 Apple ID + 两步验证(一次登录)
+      host.openURL(`${status.amdlUrl}/console/`);
       suffix = host.t(
-        " Online lossless: wrapper needs a sign-in; its login page is now open in your browser.",
+        " Online lossless: amdl needs a sign-in; its console is now open in your browser.",
       );
+    } else if (status.amdlState === "login-required") {
+      suffix = host.t(" Online lossless: amdl needs a sign-in. Open its console to sign in.");
     } else {
-      suffix = host.t(" Online lossless: wrapper not running, so AAC playback is used.");
+      suffix = host.t(" Online lossless: backend not running, so AAC playback is used.");
     }
   } catch (cause) {
     if (cause?.code === "signIn") {
       suffix = host.t(" Sign in to the plugin account to check online lossless.");
     } else {
       suffix = host.t(
-        " Online lossless: unavailable (allow the plugin to run programs, then deploy the wrapper).",
+        " Online lossless: unavailable (allow the plugin to run programs to check its state).",
       );
     }
   }

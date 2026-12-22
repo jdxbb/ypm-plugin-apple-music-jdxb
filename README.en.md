@@ -1,6 +1,6 @@
 # <img src="icon.png" width="38" alt=""> Apple Music (jdxb) for YesPlayMusic
 
-[简体中文](README.md) · **English**　|　[Download 0.1.17](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip)
+[简体中文](README.md) · **English**　|　[Download 0.1.18](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip)
 
 Listen to Apple Music in YesPlayMusic, browse your library, and follow the original lyrics and a translation as the song plays. The plugin looks for existing translations first. When none are available, you can use machine translation or let one AI model try first.
 
@@ -27,10 +27,10 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 If the repository link fails, paste this direct package URL into the same dialog.
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.18/jdxb.apple-music-0.1.18.zip
 ```
 
-Look for **Apple Music (jdxb)** version **0.1.17** in your plugin list. On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
+Look for **Apple Music (jdxb)** version **0.1.18** in your plugin list. On GitHub, choose the versioned plugin ZIP. The automatic **Source code (zip)** download contains the repository. For offline installation, extract the plugin ZIP, choose **Install from local folder…** and select the folder that directly contains `plugin.json`.
 
 ### 2. Enable playback helpers
 
@@ -118,37 +118,33 @@ If you own ALAC files, name each file with the Apple Music song ID, for example 
 
 ## Online lossless and Hi-Res
 
-Subscription catalog songs can stream lossless audio: the plugin fetches FairPlay-encrypted ALAC streams over enhanced HLS, exchanges keys with a local decryption backend, decrypts while streaming, and hands a progressive MP4 to the player.
+Subscription catalog songs can stream lossless audio: the plugin fetches FairPlay-encrypted ALAC streams over enhanced HLS and the **bundled amdl engine** decrypts them in-process, handing a progressive MP4 to the player — **no external program or VM is required**.
 
 - **Three playback tiers** (Settings → Plugins → Apple Music (jdxb) → Playback quality):
-  - High Quality (AAC): catalog songs use AAC 256kbps; no decryption backend needed.
+  - High Quality (AAC): catalog songs use AAC 256kbps; no decryption engine needed.
   - Lossless (ALAC up to 24-bit/48kHz, default): plays the master at its native rate up to 48kHz.
   - Hi-Res Lossless (ALAC up to 24-bit/192kHz): Hi-Res masters play at the highest available rate (96kHz/24-bit verified).
 - **Cache policy**: switching to a lower tier keeps a complete higher-tier cache and plays it; switching to a higher tier invalidates the cache once and re-fetches.
-- **Decryption backend (wrapper-lite)**: the lossless tiers need a local decryption backend serving keys at `http://127.0.0.1:12340`; the AAC tier does not. The backend is not part of the plugin package; deploy it once:
-  1. Get `wrapper-lite-qemu` (distributed with the reference project's `wrapper-runtime/`).
-  2. First run `./wrapper-lite-qemu --login yourAppleID:password` to sign in once (two-step verification included); the session persists in the backend's local data directory.
-  3. Afterwards run `./wrapper-lite-qemu` to keep it resident; the plugin settings' connection test shows the backend state anytime.
-  A future release plans a built-in decryption engine that removes this requirement.
-- **Platform status**: the decryption core (Node + WebAssembly) is cross-platform; the decryption backend's prebuilt runtime is only **tested on macOS arm64**. Other platforms (Linux x86_64/aarch64, Windows x86_64) have upstream builds that this plugin has not verified.
+- **Sign in once**: on first use, click the connection test in Plugin Settings; the browser opens the amdl local console where you sign in once with your Apple ID and two-step verification (the session is kept in the plugin data directory; no further sign-in is needed). The console can also sign out.
+- **Platform status**: the bundled amdl engine is **macOS arm64** for now; the lossless tiers are unavailable on other platforms (playback falls back to AAC).
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
-| Search works but playback fails | Check your account, enable **Run local programs**, click **Save**, and try **High Quality (AAC)** to rule out the decryption backend |
+| Search works but playback fails | Check your account, enable **Run local programs**, click **Save**, and try **High Quality (AAC)** to rule out the amdl engine |
 | Only the original lyrics appear | Check Lyrics source and Display content in General, then the target language and fallback in Plugin Settings |
 | You entered a key but still see machine translation | Check for a partial existing translation and verify the key matches the model. Try a new song to rule out cached results after rapid skipping |
 | You see Instrumental or No lyrics available | The first indicates an instrumental recording. The second means the search found no lyrics. A cross-source miss can fall back to the original music source |
-| Lossless tiers are silent or fall back to AAC | Use the connection test in Plugin Settings to check the decryption backend; deploy and sign in as described in Online lossless and Hi-Res |
+| Lossless tiers are silent or fall back to AAC | Use the connection test in Plugin Settings to check the amdl state; if not signed in, the amdl console opens in your browser for a one-time sign-in |
 | You want to update | Install again from the link above and check the version and permissions. Reinstall if you tried an earlier build with the same version number |
 
 ### Privacy and known limitations
 
 Smart matching may send song metadata to other services. Online translation sends lyrics for translation. To reduce external requests, choose **Official only** and turn off automatic translation. Listening history sync is off by default. The plugin reads current track information to decide whether AI can run. The host saves API keys in a local settings file. Password fields only mask the display. Keep settings files, sign-in tokens, caches and screenshots containing credentials private.
 
-The lossless and Hi-Res tiers are tested on macOS arm64 only; other platforms are unverified. Playback helpers may cache playback authorization data; the decryption backend keeps its sign-in session in its own local data directory, never inside the plugin. Back up playlists before editing duplicate entries. If an edit times out, refresh and check the result before retrying. To [report a problem](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues), include the operating system, app and plugin versions, steps to reproduce and a redacted error message.
+The lossless and Hi-Res tiers (bundled amdl engine) are macOS arm64 only for now; other platforms fall back to AAC. Playback helpers may cache playback authorization data; the amdl sign-in session lives in its own database under the plugin data directory, and the plugin code never sees the password. Back up playlists before editing duplicate entries. If an edit times out, refresh and check the result before retrying. To [report a problem](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues), include the operating system, app and plugin versions, steps to reproduce and a redacted error message.
 
 ---
 
-Independent third-party plugin, unaffiliated with Apple or YesPlayMusic. Based on [Seeridia's plugin](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) and [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac), with lyrics work from [Lyrimuse](https://github.com/Yudaotor/lyrimuse) and [OpenCC](https://github.com/BYVoid/OpenCC), and online lossless decryption using [Temari](https://github.com/SyngUp/Temari) (FairPlay WebAssembly) and the wrapper-lite decryption backend. The Apple Music name and icon belong to Apple. [AGPL-3.0-only](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Source and build materials](source/README.md)
+Independent third-party plugin, unaffiliated with Apple or YesPlayMusic. Based on [Seeridia's plugin](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) and [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac), with lyrics work from [Lyrimuse](https://github.com/Yudaotor/lyrimuse) and [OpenCC](https://github.com/BYVoid/OpenCC), and online lossless decryption using [amdl](https://github.com/AMDL-Web/apple-music-downloader). The Apple Music name and icon belong to Apple. [AGPL-3.0-only](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Source and build materials](source/README.md)

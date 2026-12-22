@@ -47,6 +47,8 @@ const helpers = [
 ];
 helpers.push(...helpers.map(path => path.replace("amhelper", "amlocal")));
 helpers.push("bin/amtranslate", "bin/amtranslate-macos-x64", "bin/amserver");
+// 0.1.18:amdl 后端二进制随包分发(darwin-arm64);自动获得可执行位
+helpers.push("helper/amdl/amdl-darwin-arm64");
 const files = [
   "plugin.json",
   "index.mjs",
@@ -77,17 +79,11 @@ const files = [
   "icon.png",
   "locales/zh-CN.json",
   "helper/server/server.js",
-  "helper/server/hls.js",
   "helper/server/mp4.js",
-  "helper/server/decrypt.js",
-  "helper/server/stream-live.js",
-  "helper/server/wrapper-manager.js",
-  "helper/server/amdl.js",
-  "helper/server/ampapi.js",
-  "helper/server/login-page.html",
+  "helper/server/cbcs-decrypt.js",
+  "helper/server/stream-amdl.js",
+  "helper/server/amdl-manager.js",
   "helper/server/config.example.json",
-  "helper/server/wasm/temari.wasm",
-  "helper/server/wasm/prefetch-template.json",
   ...helpers,
 ];
 const name = `${manifest.id}-${manifest.version}.zip`;

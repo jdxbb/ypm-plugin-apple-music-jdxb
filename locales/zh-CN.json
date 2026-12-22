@@ -218,14 +218,15 @@
   "Instrumental": "纯音乐",
   "No lyrics available": "暂无歌词",
   "Default prefers lossless: verified local ALAC, then online ALAC, falling back to AAC. AAC only skips online lossless. Lossless only fails when no ALAC is available.": "默认优先无损:经检测的本地 ALAC → 在线 ALAC → 回退 AAC。仅 AAC 跳过在线无损;仅无损在没有 ALAC 时直接不可播放。",
-  " Online lossless: wrapper ready.": " 在线无损:wrapper 就绪。",
-  " Online lossless: wrapper needs a sign-in; its login page is now open in your browser.": " 在线无损:wrapper 需要登录,已在浏览器打开登录页。",
-  " Online lossless: wrapper not running, so AAC playback is used.": " 在线无损:wrapper 未运行,将使用 AAC 播放。",
   " Sign in to the plugin account to check online lossless.": " 登录插件账号后可检测在线无损。",
-  " Online lossless: unavailable (allow the plugin to run programs, then deploy the wrapper).": " 在线无损:不可用(请允许插件运行本机程序并部署 wrapper)。",
   "Absolute folder path. Name each ALAC file with its Apple song ID, for example 123456.m4a. Applies to Prefer lossless and Lossless only.": "填写文件夹绝对路径,文件名使用 Apple 歌曲 ID,例如 123456.m4a。仅在优先无损或仅无损时启用。",
   "High Quality (AAC)": "高质量(AAC)",
   "Lossless (up to 48kHz)": "无损(最高 48kHz)",
   "Hi-Res Lossless (up to 192kHz)": "高解析度无损(最高 192kHz)",
-  "Lossless falls back to AAC when unavailable.": "无损档不可用时回退 AAC。"
+  "Lossless falls back to AAC when unavailable.": "无损档不可用时回退 AAC。",
+  " Online lossless: amdl needs a sign-in. Open its console to sign in.": " 在线无损:amdl 需要登录,请打开其控制台完成登录。",
+  " Online lossless: unavailable (allow the plugin to run programs to check its state).": " 在线无损:不可用(请允许插件运行本机程序后重试)。",
+  " Online lossless: amdl ready.": " 在线无损:amdl 就绪。",
+  " Online lossless: amdl needs a sign-in; its console is now open in your browser.": " 在线无损:amdl 需要登录,已打开其控制台页面。",
+  " Online lossless: backend not running, so AAC playback is used.": " 在线无损:后端未运行,将使用 AAC 播放。"
 }
