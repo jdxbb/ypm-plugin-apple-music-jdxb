@@ -1,7 +1,7 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "author": "jdxb",
   "icon": "icon.png",
   "minAppVersion": "3.2.0",
@@ -66,6 +66,7 @@
       "bin/amlocal-linux-x64",
       "bin/amtranslate",
       "bin/amtranslate-macos-x64",
+      "bin/amserver",
       "/bin/chmod"
     ],
     "player": [
@@ -149,20 +150,20 @@
       "key": "audioPolicy",
       "type": "select",
       "label": "Playback quality",
-      "default": "original",
-      "help": "Prefer verified local ALAC and personal uploads. Without a match, catalog playback uses AAC unless ALAC only is selected.",
+      "default": "lossless",
+      "help": "Lossless falls back to AAC when unavailable.",
       "options": [
         {
-          "value": "original",
-          "label": "Default (AAC)"
+          "value": "aac",
+          "label": "High Quality (AAC)"
         },
         {
-          "value": "prefer",
-          "label": "Prefer ALAC"
+          "value": "lossless",
+          "label": "Lossless (up to 48kHz)"
         },
         {
-          "value": "strict",
-          "label": "ALAC only"
+          "value": "hires",
+          "label": "Hi-Res Lossless (up to 192kHz)"
         }
       ]
     },
@@ -170,7 +171,7 @@
       "key": "alacDirectory",
       "label": "Local ALAC folder",
       "type": "text",
-      "help": "Absolute folder path. Name each ALAC file with its Apple song ID, for example 123456.m4a. Applies to Prefer ALAC and ALAC only."
+      "help": "Absolute folder path. Name each ALAC file with its Apple song ID, for example 123456.m4a. Applies to Prefer lossless and Lossless only."
     },
     {
       "key": "lyricsMode",

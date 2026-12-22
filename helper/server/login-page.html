@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Apple Music 后端 · 登录</title>
+<style>
+  :root {
+    --bg: #14161a; --card: #1d2026; --border: #2c313a; --text: #e6e8ec;
+    --muted: #8b93a1; --accent: #fa2d48; --accent2: #2d8cf0; --ok: #3ddc84;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px 16px; }
+  .wrap { width: 100%; max-width: 420px; }
+  h1 { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; font-size: 14px; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+  .badge.ok { background: rgba(61,220,132,.15); color: var(--ok); }
+  .badge.warn { background: rgba(250,180,45,.15); color: #fab42d; }
+  .badge.err { background: rgba(250,45,72,.15); color: var(--accent); }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
+  input { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--border); background: #14161a; color: var(--text); font-size: 14px; outline: none; }
+  input:focus { border-color: var(--accent2); }
+  button { width: 100%; padding: 12px; border: 0; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 16px; background: var(--accent2); color: #fff; }
+  button.secondary { background: transparent; border: 1px solid var(--border); color: var(--muted); margin-top: 8px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .code-row { display: flex; gap: 8px; }
+  .code-row button { margin-top: 0; width: auto; flex: 1; }
+  .hint { font-size: 13px; color: var(--muted); line-height: 1.6; margin-top: 12px; }
+  .error { color: var(--accent); font-size: 13px; margin-top: 10px; }
+  .ok-text { color: var(--ok); font-size: 14px; margin-top: 10px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Apple Music 后端</h1>
+  <div class="sub">VutronMusic 苹果音乐插件的解密服务管理页</div>
+
+  <div class="card">
+    <div class="row"><span>解密服务(wrapper-lite)</span><span id="wrapper-badge" class="badge err">检测中…</span></div>
+    <div class="row"><span>下载器(amdl)</span><span id="amdl-badge" class="badge err">检测中…</span></div>
+    <div class="hint" id="status-hint"></div>
+    <button id="btn-start" class="hidden">启动解密服务</button>
+    <button id="btn-logout" class="secondary hidden">登出当前账号</button>
+  </div>
+
+  <div class="card" id="login-card">
+    <label for="apple-id">Apple ID(有 Apple Music 订阅的账号)</label>
+    <input id="apple-id" type="text" autocomplete="username" placeholder="example@icloud.com" />
+    <label for="apple-pwd">密码</label>
+    <input id="apple-pwd" type="password" autocomplete="current-password" placeholder="••••••••" />
+    <div class="hint">
+      登录后在受信任设备(如 iPhone)上点「允许」即可完成,无需输入验证码。
+      如选择短信验证,请在下方输入收到的 6 位码。
+      密码仅一次性传递给解密服务,登录成功后即丢弃,不会保存。
+    </div>
+    <button id="btn-login">登录</button>
+    <div id="login-error" class="error"></div>
+  </div>
+
+  <div class="card hidden" id="verify-card">
+    <div id="verify-title" style="font-size:15px;font-weight:600;">等待验证…</div>
+    <div class="hint" id="verify-hint">
+      请在受信任设备上点「允许」完成验证;若改用短信,输入收到的 6 位验证码。
+    </div>
+    <div class="code-row">
+      <input id="code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码(选短信时)" />
+      <button id="btn-code" class="secondary" style="width:auto;flex:1;">提交验证码</button>
+    </div>
+    <button id="btn-cancel" class="secondary">取消登录</button>
+    <div id="verify-error" class="error"></div>
+    <div id="verify-ok" class="ok-text hidden"><span class="spinner"></span>登录成功,正在启动常驻服务…</div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id)
+let pollTimer = null
+
+const API = {
+  async get(path) {
+    const r = await fetch(path)
+    return r.json().catch(() => ({}))
+  },
+  async post(path, body) {
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    })
+    return r.json().catch(() => ({}))
+  }
+}
+
+async function refreshStatus() {
+  const s = await API.get('/apple-music/status')
+  const wrapper = s.wrapperState || 'down'
+  const amdlOk = !(s.message || '').includes('amdl')
+  setBadge('wrapper-badge', wrapper === 'ready' ? ['ok', '已就绪(已登录)'] : wrapper === 'login-required' ? ['warn', '未登录'] : ['err', '未运行'])
+  setBadge('amdl-badge', amdlOk ? ['ok', '已就绪'] : ['err', '缺失'])
+  $('btn-start').classList.toggle('hidden', wrapper !== 'down')
+  $('btn-logout').classList.toggle('hidden', wrapper === 'down')
+  $('status-hint').textContent = s.message || ''
+  if (s.login && s.login.phase && s.login.phase !== 'success' && s.login.phase !== 'error') {
+    enterVerify(s.login.phase, s.login.message)
+  } else if (s.login && s.login.phase === 'success') {
+    enterVerify('success')
+  }
+  return s
+}
+
+function setBadge(id, [cls, text]) {
+  const el = $(id)
+  el.className = 'badge ' + cls
+  el.textContent = text
+}
+
+function enterVerify(phase, message) {
+  $('login-card').classList.add('hidden')
+  $('verify-card').classList.remove('hidden')
+  if (phase === 'success') {
+    $('verify-title').textContent = '登录成功'
+    $('verify-hint').classList.add('hidden')
+    $('btn-code').classList.add('hidden')
+    $('code').classList.add('hidden')
+    $('btn-cancel').classList.add('hidden')
+    $('verify-ok').classList.remove('hidden')
+    setTimeout(() => refreshStatus().then(() => location.reload()), 2500)
+    return
+  }
+  $('verify-title').textContent = phase === 'waiting-code' ? '验证码已提交,等待完成…' : '等待验证…'
+  $('verify-hint').textContent = message || '请在受信任设备上点「允许」;若改用短信,输入收到的 6 位验证码。'
+  $('verify-error').textContent = ''
+}
+
+$('btn-login').onclick = async () => {
+  const user = $('apple-id').value.trim()
+  const pwd = $('apple-pwd').value
+  $('login-error').textContent = ''
+  if (!user || !pwd) { $('login-error').textContent = '请输入 Apple ID 与密码'; return }
+  $('btn-login').disabled = true
+  $('btn-login').textContent = '提交中…'
+  const r = await API.post('/apple-music/login', { user, pwd })
+  $('btn-login').disabled = false
+  $('btn-login').textContent = '登录'
+  if (r.code === 200 && r.phase) {
+    enterVerify(r.phase, r.message)
+    startPoll()
+  } else if (r.alreadyLoggedIn) {
+    $('login-error').textContent = ''
+    enterVerify('success')
+    startPoll()
+  } else {
+    $('login-error').textContent = r.message || '登录请求失败'
+  }
+}
+
+$('btn-code').onclick = async () => {
+  const code = $('code').value.trim()
+  $('verify-error').textContent = ''
+  const r = await API.post('/apple-music/login/code', { code })
+  if (r.ok) {
+    enterVerify('waiting-code')
+  } else {
+    $('verify-error').textContent = r.message || '验证码提交失败'
+  }
+}
+
+$('btn-cancel').onclick = async () => {
+  await API.post('/apple-music/login/cancel', {})
+  stopPoll()
+  $('verify-card').classList.add('hidden')
+  $('login-card').classList.remove('hidden')
+}
+
+$('btn-start').onclick = async () => {
+  $('btn-start').disabled = true
+  const r = await API.post('/apple-music/wrapper/start', {})
+  $('btn-start').disabled = false
+  if (!r || r.status === undefined) { $('status-hint').textContent = (r && r.message) || '启动请求失败'; return }
+  await refreshStatus()
+}
+
+$('btn-logout').onclick = async () => {
+  if (!confirm('登出将清除本地登录会话,下次播放需要重新登录。确定?')) return
+  await API.post('/apple-music/logout', {})
+  await refreshStatus()
+}
+
+function startPoll() {
+  stopPoll()
+  pollTimer = setInterval(async () => {
+    const s = await API.get('/apple-music/login/status')
+    const sess = s.session
+    if (!sess) {
+      // 会话结束:成功或失败由 status 反映
+      stopPoll()
+      const full = await refreshStatus()
+      if (full.wrapperState === 'ready') location.reload()
+      else { $('verify-card').classList.add('hidden'); $('login-card').classList.remove('hidden'); $('login-error').textContent = '登录未完成,请重试' }
+      return
+    }
+    if (sess.phase === 'success') enterVerify('success')
+    else if (sess.phase === 'error') {
+      stopPoll()
+      $('verify-title').textContent = '登录失败'
+      $('verify-error').textContent = sess.message || '请检查账号密码后重试'
+      $('verify-hint').classList.add('hidden')
+      $('btn-code').classList.add('hidden')
+      $('code').classList.add('hidden')
+      setTimeout(() => location.reload(), 4000)
+    } else {
+      enterVerify(sess.phase, sess.message)
+    }
+  }, 2000)
+}
+function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } }
+
+refreshStatus().then((s) => {
+  if (s.login && s.login.phase && s.login.phase !== 'success' && s.login.phase !== 'error') startPoll()
+})
+</script>
+</body>
+</html>

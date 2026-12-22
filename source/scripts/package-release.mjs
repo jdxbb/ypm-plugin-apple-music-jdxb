@@ -46,7 +46,7 @@ const helpers = [
   "bin/amhelper-linux-x64",
 ];
 helpers.push(...helpers.map(path => path.replace("amhelper", "amlocal")));
-helpers.push("bin/amtranslate", "bin/amtranslate-macos-x64");
+helpers.push("bin/amtranslate", "bin/amtranslate-macos-x64", "bin/amserver");
 const files = [
   "plugin.json",
   "index.mjs",
@@ -76,6 +76,18 @@ const files = [
   "alac.mjs",
   "icon.png",
   "locales/zh-CN.json",
+  "helper/server/server.js",
+  "helper/server/hls.js",
+  "helper/server/mp4.js",
+  "helper/server/decrypt.js",
+  "helper/server/stream-live.js",
+  "helper/server/wrapper-manager.js",
+  "helper/server/amdl.js",
+  "helper/server/ampapi.js",
+  "helper/server/login-page.html",
+  "helper/server/config.example.json",
+  "helper/server/wasm/temari.wasm",
+  "helper/server/wasm/prefetch-template.json",
   ...helpers,
 ];
 const name = `${manifest.id}-${manifest.version}.zip`;

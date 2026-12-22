@@ -175,3 +175,47 @@ You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2
 ## 0.1.15 开发包 · 2026-12-22
 
 jdxb 增加可选的 DeepSeek、OpenAI、硅基流动歌词翻译客户端、设置及缓存隔离。使用 HTTPS 接口，未嵌入模型、密钥或第三方 SDK。保留原有助手、许可及归属。
+
+## 0.1.17 开发包 · 2026-12-22
+
+在线 ALAC:新增 `bin/amserver`(shebang 包装器,经宿主权限授权启动)与 `helper/server/`(Node sidecar:enhancedHls 播放列表、fMP4 样本表、FairPlay 解密、渐进式 MP4 流、wrapper-lite 生命周期与网页登录页)。sidecar 移植自本项目 Vutron 侧的参考实现 `参考项目/apple-music-plugin/server/`(同一作者),并按宿主契约适配:随机端口 + secret 前缀握手、stdin 配置行与 EOF 退出、默认 `alac` 无损直放;未迁移 `flac.js`(Electron 专用转码,本目标由宿主 libmpv 直解 ALAC)。
+
+### Temari(FairPlay 解密 wasm)
+
+`helper/server/wasm/temari.wasm` 由 [SyngUp/Temari](https://github.com/SyngUp/Temari)(master)构建为 wasm32 产物(MIT 许可);`prefetch-template.json` 是 Apple 增强 HLS 的 FairPlay 首片段密钥模板数据(数据文件,非代码),随包分发;`rng-cooked.json` 为解密回归测试材料,仅在发布仓库源码内,不进入插件包。
+
+````text
+MIT License
+
+Copyright (c) 2025 Temari contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+````
+
+wrapper-lite 解密运行时(QEMU 内的 Android 访客)不随插件分发,由用户按 README「在线无损与高解析度」一节单独部署;上游为 [SyngUp/wrapper](https://github.com/SyngUp/wrapper) 的 lite 分支(MIT 许可):
+
+````text
+MIT License
+
+Copyright (c) 2026 WorldObservationLog
+````
+
+许可条款与上文 Temari 的 MIT 文本相同,仅版权行如上。
+
+`helper/server/amdl.js` 是外部 amdl 下载器的桥接代码(移植自同一作者的 Vutron 参考实现);其调用的 amdl 二进制不随插件分发,本版未接线该回退路径。

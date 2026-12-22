@@ -3,7 +3,8 @@ import { accountStorefront, error, hasSession, publicCatalog } from "./account.m
 import { personalStation, songStation } from "./browse.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
-export { account, profile, signIn, signOut, testConnection } from "./account.mjs";
+import { testConnection as accountConnection } from "./account.mjs";
+export { account, profile, signIn, signOut } from "./account.mjs";
 export { album, artist, followedArtists, library, playlist, playlists } from "./library.mjs";
 export { addToPlaylist, createPlaylist, deletePlaylist, movePlaylistTrack, removeFromPlaylist, renamePlaylist } from "./playlists.mjs";
 export { search, similar, suggest } from "./catalog.mjs";
@@ -12,7 +13,36 @@ export { dislike, liked, isLiked, like, saveAlbum, savePlaylist } from "./favori
 export { lookupLyrics, lyrics } from "./lyrics.mjs";
 export { playback } from "./lyrics.mjs";
 export { scrobble } from "./activity.mjs";
-export { stream } from "./playback.mjs";
+import { losslessStatus, stream } from "./playback.mjs";
+export { stream };
+
+/** 设置弹窗「测试连接」:账号连通性 + 在线无损(wrapper)状态与登录引导。 */
+export async function testConnection({ settings = {} } = {}) {
+  const ok = await accountConnection({ settings });
+  let suffix;
+  try {
+    const status = await losslessStatus();
+    if (status.wrapperState === "ready") {
+      suffix = host.t(" Online lossless: wrapper ready.");
+    } else if (status.wrapperState === "login-required") {
+      host.openURL(`${status.base}/login`);
+      suffix = host.t(
+        " Online lossless: wrapper needs a sign-in; its login page is now open in your browser.",
+      );
+    } else {
+      suffix = host.t(" Online lossless: wrapper not running, so AAC playback is used.");
+    }
+  } catch (cause) {
+    if (cause?.code === "signIn") {
+      suffix = host.t(" Sign in to the plugin account to check online lossless.");
+    } else {
+      suffix = host.t(
+        " Online lossless: unavailable (allow the plugin to run programs, then deploy the wrapper).",
+      );
+    }
+  }
+  return ok + suffix;
+}
 
 const openAction = "open-apple-music";
 const copyLinkAction = "copy-apple-link";

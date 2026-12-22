@@ -9,7 +9,18 @@ import { beginStream, drainResponse } from "./net-guard.mjs";
 
 function policy() {
   const mode = host.setting("audioPolicy");
-  return mode === "strict" || mode === "prefer" ? mode : "original";
+  // 0.1.17 三档(苹果音乐官方档位):aac / lossless / hires。
+  // 兼容旧值:original→aac,prefer→lossless,strict→hires;未设置→lossless(新默认)。
+  if (mode === "aac" || mode === "lossless" || mode === "hires") return mode;
+  if (mode === "prefer") return "lossless";
+  if (mode === "strict") return "hires";
+  if (mode === "original") return "aac";
+  return "lossless";
+}
+
+/** 档位 → 在线 ALAC 采样率上限(苹果音乐官方参数) */
+function losslessMaxRate(mode) {
+  return mode === "hires" ? 192000 : 48000;
 }
 
 const cacheKey = "appleMusicPlaybackCache";
@@ -116,6 +127,7 @@ export function resetPlayback() {
   playback = undefined;
   if (previous?.persistTimer !== undefined) clearTimeout(previous.persistTimer);
   previous?.helper?.process?.kill();
+  previous?.alacHelper?.process?.kill();
   clearPersistedPlaybackCache();
 }
 
@@ -146,7 +158,7 @@ function checkAccount(state) {
   state.account.check();
 }
 
-async function startHelper(state, attempt, command) {
+async function startHelper(state, attempt, command, config) {
   let timer;
   try {
     let child;
@@ -180,12 +192,13 @@ async function startHelper(state, attempt, command) {
     attempt.process = child;
     const onExit = () => {
       if (state.helper === attempt) state.helper = undefined;
+      if (state.alacHelper === attempt) state.alacHelper = undefined;
       return null;
     };
     const stopped = child.wait().then(onExit, onExit);
-    const config = state.directory ? {directory:state.directory}
-      : {uploads:`${host.dataDir}/uploads-${host.crypto.md5(state.account.id)}`};
-    child.write(JSON.stringify(config) + "\n");
+    const line0 = config ?? (state.directory ? {directory:state.directory}
+      : {uploads:`${host.dataDir}/uploads-${host.crypto.md5(state.account.id)}`});
+    child.write(JSON.stringify(line0) + "\n");
     const timeout = new Promise((resolve) => {
       timer = setTimeout(() => resolve(null), 5000);
     });
@@ -193,7 +206,7 @@ async function startHelper(state, attempt, command) {
     checkAccount(state);
     const hello = line ? JSON.parse(line) : null;
     if (
-      state.helper !== attempt ||
+      (state.helper !== attempt && state.alacHelper !== attempt) ||
       !Number.isInteger(hello?.port) ||
       hello.port < 1 ||
       hello.port > 65535 ||
@@ -204,10 +217,9 @@ async function startHelper(state, attempt, command) {
     }
     return `http://127.0.0.1:${hello.port}/${hello.secret}`;
   } catch (cause) {
-    if (state.helper === attempt) {
-      state.helper = undefined;
-      attempt.process?.kill();
-    }
+    if (state.helper === attempt) state.helper = undefined;
+    if (state.alacHelper === attempt) state.alacHelper = undefined;
+    attempt.process?.kill();
     checkAccount(state);
     if (/allow/i.test(cause?.message ?? "")) {
       throw error(
@@ -274,6 +286,111 @@ async function register(state, command, path, payload, timeout) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 在线 ALAC:amserver sidecar 作为第二个授权外部进程(amhelper 生命周期同款)。
+// 无损档先经 songUrl 预检(sidecar 内部 plan + wrapper 检查),宿主拉流前即可
+// 决定回退;prefer 记录降级原因,strict 直接失败。
+// ---------------------------------------------------------------------------
+
+function alacHelperAttempt(state) {
+  checkAccount(state);
+  if (!state.alacHelper) {
+    const helper = {};
+    state.alacHelper = helper;
+    helper.ready = startHelper(state, helper, "bin/amserver", {
+      cacheDir: `${host.dataDir}/amserver-cache`,
+      quality: "alac",
+      storefront: state.account.storefront
+    });
+    return helper;
+  }
+  return state.alacHelper;
+}
+
+async function registerSongUrl(state, id, maxRate) {
+  for (let attempt = 0; ; attempt++) {
+    const helper = alacHelperAttempt(state);
+    const base = await helper.ready;
+    checkAccount(state);
+    try {
+      const response = await fetch(`${base}/apple-music/songUrl`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, maxRate }),
+        signal: AbortSignal.timeout(20000)
+      });
+      const body = (await response.json().catch(() => null)) ?? {};
+      checkAccount(state);
+      if (state.alacHelper !== helper) throw new Error("Sidecar exited");
+      if (!response.ok || body.code !== 200) {
+        const message = String(body?.message ?? "");
+        if (message.startsWith("NO_LOSSLESS_VARIANT") || message.startsWith("STREAM_NOT_ALAC")) {
+          throw Object.assign(
+            error("unavailable", "This catalog song has no lossless stream."),
+            { noLossless: true }
+          );
+        }
+        if (message.startsWith("WRAPPER_DOWN")) {
+          throw Object.assign(
+            error("setup", "Online lossless needs the decryption wrapper. Use AAC quality or deploy wrapper-lite as described in the plugin settings."),
+            { wrapperDown: true }
+          );
+        }
+        if (message.startsWith("WRAPPER_LOGIN_REQUIRED")) {
+          throw Object.assign(
+            error("setup", "The decryption wrapper is not signed in. Use the connection test in the plugin settings to open its login page."),
+            { wrapperLogin: true }
+          );
+        }
+        throw error("failed", "The online lossless helper could not prepare this song.");
+      }
+      return { url: body.url, size: body.size };
+    } catch (cause) {
+      checkAccount(state);
+      if (state.alacHelper !== helper && attempt === 0) continue;
+      if (cause?.noLossless || cause?.wrapperDown || cause?.wrapperLogin) throw cause;
+      throw error("failed", "The online lossless helper could not prepare this song.");
+    }
+  }
+}
+
+async function playCatalogLossless(state, id, mode, maxRate) {
+  const registered = await registerSongUrl(state, id, maxRate);
+  if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
+  checkAccount(state);
+  const result = { url: registered.url, type: "m4a", quality: "lossless" };
+  // size 供宿主缓存元数据使用(Size 归真;缺失时宿主记录 0)
+  if (Number.isSafeInteger(registered.size) && registered.size > 0) result.size = registered.size;
+  return result;
+}
+
+function losslessDisable(state, milliseconds, reason) {
+  state.losslessSkipUntil = Date.now() + milliseconds;
+  state.losslessSkipReason = reason;
+}
+
+/** 设置页「测试连接」:检测 sidecar + wrapper 状态,返回 { base, wrapperState }。 */
+export async function losslessStatus() {
+  const account = playbackClient();
+  if (!playback ||
+      playback.account.id !== account.id ||
+      playback.account.storefront !== account.storefront) {
+    if (playback) resetPlayback();
+    const entries = loadPersistedPlaybackCache(account.id, account.storefront);
+    playback = { account, songs: new Map(entries), pending: new Map() };
+  }
+  const state = playback;
+  const helper = alacHelperAttempt(state);
+  const base = await helper.ready;
+  checkAccount(state);
+  const response = await fetch(`${base}/apple-music/status`, {
+    signal: AbortSignal.timeout(5000)
+  });
+  checkAccount(state);
+  const body = (await response.json().catch(() => null)) ?? {};
+  return { base, wrapperState: body.wrapperState, status: body.status };
+}
+
 function remember(state, id, song) {
   const { songs } = state;
   songs.delete(id);
@@ -331,7 +448,7 @@ async function playUpload(state, command, id, mode) {
   const [first] = await Promise.all([
     uploadLink(id, async (...args) => {
       const response = await state.account.request(...args);
-      if (mode !== "original" && response?.songList?.length === 1) {
+      if (mode !== "aac" && response?.songList?.length === 1) {
         for (const asset of response.songList[0].assets ?? []) {
           if (asset.metadata?.fileExtension === "m4a" &&
               /^https:\/\/[a-z0-9.-]+\.blobstore\.apple\.com\//i.test(asset.URL)) {
@@ -365,7 +482,7 @@ async function playUpload(state, command, id, mode) {
     const candidate = {url, type:"m4a"};
     if (Number.isSafeInteger(size) && size > 0) candidate.size = size;
     fallback ??= candidate;
-    if (mode === "original") return candidate;
+    if (mode === "aac") return candidate;
     let alac;
     try {
       alac = await probeUpload(url, size, Math.max(1, deadline - Date.now()));
@@ -376,9 +493,6 @@ async function playUpload(state, command, id, mode) {
     if (alac) return {...candidate, quality:"lossless"};
   }
   if (!fallback && firstFailure) throw firstFailure;
-  if (mode === "strict" || !fallback) {
-    throw error("unavailable", "This upload could not be verified as ALAC.");
-  }
   return fallback;
 }
 
@@ -463,13 +577,15 @@ async function matchLocal(directory, id, mode) {
   try {
     return await state.pending.get(id);
   } catch {
-    if (mode === "strict") throw error("setup", "Check your local ALAC folder and program permission.");
     return null;
   } finally {
     checkAccount(state);
     if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
   }
 }
+
+// 宿主缓存键不含音质维度(source@account/trackID),设置切换后主动失效一次
+let lastPolicyFingerprint = "";
 
 export async function stream({ id }) {
   if (!isCatalogSong(id) && !isLibrarySong(id)) {
@@ -478,14 +594,26 @@ export async function stream({ id }) {
   const releaseStream = beginStream();
   try {
     const mode = policy();
-    const directory = mode === "original" ? "" : host.setting("alacDirectory").trim();
+    const directory = mode === "aac" ? "" : host.setting("alacDirectory").trim();
     if (local && local.directory !== directory) stopLocal();
+    const fingerprint = mode + "|" + directory;
+    if (lastPolicyFingerprint && lastPolicyFingerprint !== fingerprint) {
+      const prev = lastPolicyFingerprint.split("|");
+      const tier = { aac: 0, lossless: 1, hires: 2 };
+      const prevTier = tier[prev[0]] ?? 1;
+      const newTier = tier[mode] ?? 1;
+      // 档位缓存策略(用户决定,2026-12-22):向下切档不失效缓存——宿主缓存键
+      // 无档位维度,已有高档位完整缓存则直接播放(优于所选档位);无缓存或缓存
+      // 不完整时宿主会重新向插件取流,自然按当前档位解析。向上切档必须失效,
+      // 否则低档位缓存会挡住更高档位的重新解析。本地目录变更仍照常失效。
+      if (newTier > prevTier || prev[1] !== directory) {
+        host.cache?.invalidate?.("stream");
+      }
+    }
+    lastPolicyFingerprint = fingerprint;
     if (directory && isCatalogSong(id)) {
       const found = await matchLocal(directory, id, mode);
       if (found) return found;
-    }
-    if (mode === "strict" && isCatalogSong(id)) {
-      throw error("unavailable", "No verified ALAC stream for this catalog song.");
     }
     const account = playbackClient();
     const command = helperProgram();
@@ -496,6 +624,38 @@ export async function stream({ id }) {
       playback = { account, songs: new Map(entries), pending: new Map() };
     }
     const state = playback;
+
+    // 在线 ALAC(lossless/hires 两档,失败一律记录原因并回退 AAC)
+    if (mode !== "aac" && isCatalogSong(id)) {
+      if (state.losslessSkipUntil > Date.now()) {
+        console.log(
+          `[playback] ${id} skipping online lossless (wrapper unavailable): ` +
+          `${state.losslessSkipReason}`
+        );
+      } else {
+        const key = "alac/" + mode + "/" + id;
+        let job = state.pending.get(key);
+        if (!job) {
+          job = playCatalogLossless(state, id, mode, losslessMaxRate(mode));
+          state.pending.set(key, job);
+          const done = () => state.pending.delete(key);
+          void job.then(done, done);
+        }
+        try {
+          return await job;
+        } catch (cause) {
+          checkAccount(state);
+          if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
+          if (cause?.wrapperDown || cause?.wrapperLogin) {
+            losslessDisable(state, 5 * 60 * 1000, cause.message);
+          }
+          console.log(
+            `[playback] ${id} online lossless (${mode}) unavailable, falling back to AAC: ` +
+            `${cause?.code ?? "failed"} ${cause?.message ?? cause}`
+          );
+        }
+      }
+    }
     const key = mode + "/" + id;
     let job = state.pending.get(key);
     if (!job) {

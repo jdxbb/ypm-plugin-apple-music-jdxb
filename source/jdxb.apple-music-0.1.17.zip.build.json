@@ -1,0 +1,20 @@
+{
+  "mode": "--baseline-014",
+  "version": "0.1.17",
+  "baseline": "399bd43f39af1613c0e66feace896b2f7a578e5c12cb42bdadf9562bfe842efe",
+  "artifacts": {
+    "bin/amlocal": "cd7bbf03ab9011cf99800a53aadacbab0e3618138d260237ac339f4f1d2407ed",
+    "bin/amlocal-macos-x64": "d6844905b8a639ed78f5e6217c5fdc30b77e66cc615d5a2bcc30a52dd466987c",
+    "bin/amlocal-linux-x64": "e7ebe257802000ce4e5c0a6b17b536ed58f1215b1d711611d9bd5462b2f4daff",
+    "bin/amlocal.exe": "c8dc1d0797da417802c53115e63d38dbe37903d35420c5c160d1c147cb21e627",
+    "bin/amtranslate": "1432d80283d13e566a20787dd45d7c2c9eeb6c56f0d17f719ef662f058a54724",
+    "bin/amtranslate-macos-x64": "9ea9942269653816a3b45b428d83c9234e613e3338ecb0cc88096f006a1b92a5",
+    "bin/amhelper": "c77e6b43d8606cf2fa421654ed4a2a4ae7b69503b202bd511f3d998ba842c52e",
+    "bin/amhelper.exe": "fe5662218d4827bb100c137d5a578b1170d9e01fb141be1d32682755e02960e1",
+    "bin/amhelper-linux-x64": "ca41212ee6d3f493d8eef26359fa6e2066ee41434c37446f86c8a318fee5880c",
+    "bin/amhelper-macos-x64": "ebe372e889f78787d5dc813e8f2d95e9220935f96e853be26ea41e7b6318bf77",
+    "mygo-playback.mjs": "f688f0104fabcb3aa03aacefb6e51e21616df486749e20cfb726b4591715672e"
+  },
+  "manifestSha256": "797f676b996ccdcd218fdbcd7039bfd1437549f4b4425f1a75960e292bd46a08",
+  "sha256": "4e693f88d7a3410167fa113878c21d493392e4960be14a19ac276c1a3dfb8733"
+}

@@ -1,14 +1,14 @@
 # <img src="icon.png" width="38" alt=""> Apple Music（jdxb）for YesPlayMusic
 
-**简体中文** · [English](README.en.md)　｜　[下载 0.1.16](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.16/jdxb.apple-music-0.1.16.zip)
+**简体中文** · [English](README.en.md)　｜　[下载 0.1.17](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip)
 
 在 YesPlayMusic 里听 Apple Music、浏览自己的资料库，让歌词原文和译文跟着音乐一起滚动。插件会优先使用已有的平台译文。没有合适译文时，你可以选择普通机翻，或让一个 AI 模型先试译。
 
-- **听歌**　搜索歌曲、专辑和艺人，浏览推荐、歌单和电台。默认使用 AAC。
+- **听歌**　搜索歌曲、专辑和艺人，浏览推荐、歌单和电台。三档音质：高质量（AAC）、无损（ALAC 最高 24bit/48kHz，默认）、高解析度无损（ALAC 最高 24bit/192kHz）。
 - **看歌词**　支持逐行及逐字同步、显示歌词来源、繁简转换和日语原名还原。实际效果取决于歌曲和可用数据。
 - **控制费用**　不用 API Key 也能看平台译文和使用普通机翻。AI 默认关闭，开启模型后默认仍只翻译当前歌曲。
 
-[首次安装](#首次安装) · [显示双语歌词](#显示双语歌词) · [可选的-ai-翻译](#可选的-ai-翻译) · [DeepSeek 费用](#deepseek-费用估算) · [本地无损](#本地无损) · [常见问题](#常见问题)
+[首次安装](#首次安装) · [显示双语歌词](#显示双语歌词) · [可选的-ai-翻译](#可选的-ai-翻译) · [DeepSeek 费用](#deepseek-费用估算) · [本地无损](#本地无损) · [在线无损与高解析度](#在线无损与高解析度) · [常见问题](#常见问题)
 
 ![中文实机截图，播放页显示原文、译文和 DeepSeek Flash 来源标注](screenshots/zh-lyrics.png)
 
@@ -27,17 +27,17 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 如果仓库地址无法识别，把下面的安装包直链粘贴到同一个输入框。
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.16/jdxb.apple-music-0.1.16.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.17/jdxb.apple-music-0.1.17.zip
 ```
 
-安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.1.16**。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
+安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.1.17**。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
 
 ### 2. 打开播放权限
 
 > [!IMPORTANT]
 > 在 **设置 → 插件 → Apple Music（jdxb）→ 插件设置** 中开启 **运行本机程序**，点击 **保存**。此权限默认关闭。即使已登录，未授权也可能无法播放。
 
-这项权限允许插件启动随包提供的播放、音频处理和本地翻译助手。请先核对仓库和插件名称，只给信任的插件授权。第一次使用建议将「播放音质」保留为「默认（AAC）」。
+这项权限允许插件启动随包提供的播放、音频处理和本地翻译助手。请先核对仓库和插件名称，只给信任的插件授权。「播放音质」默认「无损（最高 48kHz）」，只想用 AAC 可选「高质量（AAC）」——该档不需要解密后端。
 
 ### 3. 切换音乐源并登录
 
@@ -55,6 +55,8 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.1.16/j
 | --- | --- | --- |
 | 设置 → 通用 → **歌词来源** | **Apple Music（jdxb）** | 用本插件匹配歌词，也可为其他音乐源查词 |
 | 设置 → 通用 → **显示内容** | **原文＋译文** | 同时显示两行。只选「原文」时，即使已有翻译也看不到 |
+
+本地翻译使用 Apple 的设备端翻译，仅 macOS 可用，且需允许运行本机程序。Windows 和 Linux 可选择仅联网翻译。系统翻译语言包不可用时，可检查 macOS 的翻译语言设置。
 
 接着打开 **设置 → 插件 → Apple Music（jdxb）→ 插件设置**。第一次听外语歌时，建议先这样设置并保存。
 
@@ -96,38 +98,57 @@ AI 只完成部分行时，普通机翻可以接手剩余行。下图展示 GLM 
 
 ## DeepSeek 费用估算
 
-**如果每首平均调用两次，100 首实际用到 DeepSeek 的歌约花 0.12 元，1,000 首约 1.19 元。** 播放了多少首歌和向模型发送了多少请求是两个不同的数字。
+**按每首调用两次估算，100 首约 ¥0.12（闲时）或 ¥0.24（高峰），1,000 首约 ¥1.19 或 ¥2.38。** 仅统计实际使用 DeepSeek 的歌曲。
 
-一次 DeepSeek Flash 歌词翻译账单记录了 **386 次请求、174,442 个 Token、共 0.23 元人民币**。按该样本平均每次约 0.000596 元估算，账单没有记录歌曲数量。下表的每首请求次数为假设。
+截至 **2026-12-22**，按 [DeepSeek 官方计费规则](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)核对，Flash 闲时单价为高峰的 50%。北京时间周一至周五 09:00–12:00、14:00–18:00 为高峰，中国法定节假日除外。其他时间为闲时。
 
-| 实际调用 DeepSeek 的歌曲数 | 每首 1 次 | 每首 2 次 | 每首 3 次 |
+一次歌词翻译测试的账单样本共 386 次请求、174,442 个 Token、¥0.23。按闲时样本估算，高峰费用约为两倍。下表每格为 **闲时 / 高峰**，请求次数为假设，账单没有记录歌曲数。
+
+| 实际使用 DeepSeek 的歌曲数 | 每首 1 次 | 每首 2 次 | 每首 3 次 |
 | ---: | ---: | ---: | ---: |
-| 100 首 | ¥0.06 | ¥0.12 | ¥0.18 |
-| 500 首 | ¥0.30 | ¥0.60 | ¥0.89 |
-| 1,000 首 | ¥0.60 | ¥1.19 | ¥1.79 |
+| 100 | 0.06 / 0.12 | 0.12 / 0.24 | 0.18 / 0.36 |
+| 500 | 0.30 / 0.60 | 0.60 / 1.19 | 0.89 / 1.79 |
+| 1,000 | 0.60 / 1.19 | 1.19 / 2.38 | 1.79 / 3.58 |
 
-每批最多发送 26 行去重后的待译文本，也有长度和时间限制。歌词长度、缓存、提前翻译和服务商价格都会影响账单。这个示例只反映一份历史样本，实际费用请以服务商账单为准。
+每批最多 26 行去重文本，歌词长度、缓存、预取和价格变化都会影响实际费用。请以服务商账单为准。
 
 ## 本地无损
 
-已有自己的 ALAC 文件时，把文件按 Apple Music 歌曲 ID 命名，例如 `123456.m4a`。歌曲链接含 `?i=123456` 时，用 `i` 后面的歌曲编号。把所在文件夹填入「本地 ALAC 文件夹」，再将「播放音质」改为「优先 ALAC」。找不到匹配文件时允许回退。「仅限 ALAC」无法确认无损时会停止播放。改扩展名不会把 AAC 转成无损。
+已有自己的 ALAC 文件时，把文件按 Apple Music 歌曲 ID 命名，例如 `123456.m4a`。歌曲链接含 `?i=123456` 时，用 `i` 后面的歌曲编号。把所在文件夹填入「本地 ALAC 文件夹」，再将「播放音质」选为「无损」或「高解析度无损」。找不到匹配文件时回退到在线无损或 AAC。改扩展名不会把 AAC 转成无损。
+
+## 在线无损与高解析度
+
+订阅目录歌曲支持在线无损流式播放：插件经增强 HLS 获取 FairPlay 加密的 ALAC 流，由本地解密后端换发密钥并流式解密，以渐进式 MP4 交给播放器直放。
+
+- **三档音质**（设置 → 插件 → Apple Music（jdxb）→ 音质）：
+  - 高质量（AAC）：目录曲目使用 AAC 256kbps，无需解密后端；
+  - 无损（ALAC 最高 24bit/48kHz，默认）：母带≤48kHz 时按其原生规格播放；
+  - 高解析度无损（ALAC 最高 24bit/192kHz）：Hi-Res 母带按最高可用规格（实测 96kHz/24bit）播放。
+- **缓存策略**：从高向低切档时，若已有完整的高档缓存则直接播放；从低向高切档自动失效缓存并重新取流。
+- **解密后端（wrapper-lite）**：无损与高解析度档需要本地解密后端在 `http://127.0.0.1:12340` 提供密钥；AAC 档不需要。后端不在插件包内，需要单独部署一次：
+  1. 获取 `wrapper-lite-qemu`（随参考项目的 `wrapper-runtime/` 分发）；
+  2. 首次运行 `./wrapper-lite-qemu --login 你的AppleID:密码` 完成登录（含两步验证），登录态保存在本机后端数据目录；
+  3. 以后每次运行 `./wrapper-lite-qemu` 常驻即可；插件设置里的「测试连接」可随时确认后端状态。
+  后续版本计划内置解密引擎，不再需要此步骤。
+- **平台状态**：解密核心（Node + WebAssembly）跨平台；解密后端预编译产物目前仅 **macOS arm64 经实测**，其他平台（Linux x86_64/aarch64、Windows x86_64）有上游构建产物但未经本插件验证。
 
 ## 常见问题
 
 | 现象 | 先检查这里 |
 | --- | --- |
-| 可以搜索，无法播放 | 确认已登录正确账号，打开「运行本机程序」并保存，先试默认 AAC |
+| 可以搜索，无法播放 | 确认已登录正确账号，打开「运行本机程序」并保存，先试「高质量（AAC）」档排除解密后端问题 |
 | 只有原文 | 核对通用设置的歌词来源和显示内容，再查插件的译文语言和自动翻译模式 |
 | 填了 Key 仍显示普通机翻 | 检查平台是否已有部分译文、模型与 Key 是否对应。快速切歌时可能沿用缓存，换一首新歌试试 |
 | 显示「纯音乐」或「暂无歌词」 | 前者表示识别到器乐版本，后者表示当前检索未找到歌词。跨源匹配未命中时会交回原音乐源 |
+| 无损档无声或自动回退 AAC | 在插件设置点「测试连接」查看解密后端状态；未部署或未登录时按「在线无损与高解析度」一节的步骤处理 |
 | 更新插件 | 用上方链接重新安装并核对版本与权限。已安装早期同版本测试包时也请重新安装 |
 
 ### 隐私与已知限制
 
 智能匹配可能向第三方发送歌曲信息，联网翻译会发送待译歌词。希望减少外部请求时，选「仅官方歌词」并关闭自动翻译。收听记录同步默认关闭。插件读取当前曲目信息来判断是否允许 AI 翻译。密钥保存在宿主本机设置文件中，密码框只遮挡显示。不要分享设置文件、登录令牌、缓存或含凭据的截图。
 
-本版沿用的播放助手可能缓存播放授权信息。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
+在线无损与高解析度档的实测范围为 macOS arm64，其他平台未验证。播放助手可能缓存播放授权信息；解密后端的登录态保存在本机后端数据目录，不经过插件。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
 
 ---
 
-本项目为独立第三方插件，与 Apple 和 YesPlayMusic 官方无隶属关系。基于 [Seeridia 的插件](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) 和 [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，歌词相关实现使用 [Lyrimuse](https://github.com/Yudaotor/lyrimuse) 和 [OpenCC](https://github.com/BYVoid/OpenCC) 的成果。Apple Music 名称和图标归 Apple 所有。[AGPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [源码与构建材料](source/README.md)
+本项目为独立第三方插件，与 Apple 和 YesPlayMusic 官方无隶属关系。基于 [Seeridia 的插件](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) 和 [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，歌词相关实现使用 [Lyrimuse](https://github.com/Yudaotor/lyrimuse) 和 [OpenCC](https://github.com/BYVoid/OpenCC) 的成果，在线无损解密使用 [Temari](https://github.com/SyngUp/Temari)(FairPlay WebAssembly)与 wrapper-lite 解密后端的成果。Apple Music 名称和图标归 Apple 所有。[AGPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [源码与构建材料](source/README.md)

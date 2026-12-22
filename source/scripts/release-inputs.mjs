@@ -58,7 +58,7 @@ const network = [
 export function verifyPermissions(permissions) {
   const programs = ["bin/amhelper","bin/amhelper-macos-x64","bin/amhelper.exe","bin/amhelper-linux-x64"];
   if (!isDeepStrictEqual(permissions.process, [...programs, ...programs.map(p => p.replace("amhelper","amlocal")),
-      "bin/amtranslate", "bin/amtranslate-macos-x64", "/bin/chmod"]) ||
+      "bin/amtranslate", "bin/amtranslate-macos-x64", "bin/amserver", "/bin/chmod"]) ||
       !isDeepStrictEqual(Object.keys(permissions).sort(), ["network","player","process"]) ||
       !isDeepStrictEqual(permissions.player, ["state"]) || !isDeepStrictEqual(permissions.network, network)) throw Error("Unexpected release permissions");
 }

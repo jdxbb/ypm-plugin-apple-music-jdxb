@@ -1,0 +1,29 @@
+#!/bin/sh
+# amserver 启动包装器(与 amhelper 同级的外部进程入口)。
+#
+# 宿主 spawn "bin/amserver"(permissions.process 清单内),本包装器以
+# --handshake 模式运行 helper/server/server.js,stdin/stdout 直通:
+#   stdin  首行 JSON 配置;EOF(宿主释放)即退出
+#   stdout 首行握手 {port, secret}
+#
+# 注意:GUI(Finder/Dock)启动的宿主 PATH 只有系统目录,`#!/usr/bin/env node`
+# 会失败——这里按常见位置探测 node(Homebrew/nvm/系统),再 exec server.js。
+# 发行版未内置 Node 运行时(P6 分发决策将评估 SEA 单二进制)。
+set -u
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SERVER="$SELF_DIR/../helper/server/server.js"
+
+for n in \
+  "$HOME/.local/share/fnm/node-versions/"*/installation/bin/node \
+  "$HOME/.local/state/fnm_multishells/"*/bin/node \
+  "$HOME/.nvm/versions/node/"*/bin/node \
+  /opt/homebrew/bin/node \
+  /usr/local/bin/node \
+  /usr/bin/node; do
+  if [ -x "$n" ]; then
+    exec "$n" "$SERVER" --handshake
+  fi
+done
+
+echo "amserver: 未找到 node 可执行文件(需要 Node ≥ 22)" >&2
+exit 1
