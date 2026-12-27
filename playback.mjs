@@ -409,15 +409,15 @@ async function startHelper(state, attempt, command, config) {
     attempt.process?.kill();
     checkAccount(state);
     if (/allow/i.test(cause?.message ?? "")) {
-      throw error(
+      throw Object.assign(error(
         "setup",
         "Allow Apple Music to start programs in its settings, to play songs",
-      );
+      ), { diagnostic: "process_denied" });
     }
-    throw error(
+    throw Object.assign(error(
       "setup",
       "The Apple Music playback helper could not start. Check the plugin's permission to run programs, executable permission on macOS/Linux, or antivirus/Defender on Windows.",
-    );
+    ), { diagnostic: "helper_start_failed" });
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -612,21 +612,48 @@ export async function probeTier(mode, songId = TIER_TEST_SONG, { timeoutMs = 200
     signal: AbortSignal.timeout(remaining),
   });
   const body = (await res.json().catch(() => null)) ?? { code: 502, message: "bad response" };
-  if (body.code === 200) clearLosslessSkip();
-  return body;
+  const alac = body.code === 200 && String(body.codec).toLowerCase() === "alac";
+  if (alac) clearLosslessSkip();
+  const matches = mode === "hires"
+    ? body.quality === "hires" && body.rate > 48000 && body.rate <= 192000
+    : body.quality === "lossless" && body.rate > 0 && body.rate <= 48000;
+  const result = body.code !== 200 ? sanitizeLosslessDetail(body.message)
+    : !alac ? "non_alac" : matches ? "alac" : "tier_mismatch";
+  console.log(`[lossless] stage=settings_probe tier=${mode} result=${result}`);
+  return { ...body, verdict: result };
 }
 
-function sanitizeLosslessDetail(raw) {
-  let text = String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim();
-  if (!text) return "";
-  text = text.replace(/https?:\/\/\S+/gi, "<url>");
-  text = text.replace(
-    /\b(token|cookie|secret|authorization|bearer|password)\s*[:=]\s*\S+/gi,
-    "$1=<redacted>",
+const startupReasons = new Set([
+  "engine_permission", "engine_missing", "engine_timeout", "data_dir_failed",
+  "engine_start_failed", "engine_status_failed",
+]);
+const diagnosticFields = [
+  /^(?:http=\d{3}|code=(?:\d{3}|\?)|codec=(?:aac|alac|empty|unknown)|budget-exceeded)$/,
+  /^AMDL_HTTP_\d{3}$/,
+  /^AMDL_RESOLVE_(?:authentication_failed|resolve_failed|feature_unavailable|upstream_error|upstream_rate_limited|invalid_song_id|EMPTY)$/,
+  /^AMDL_(?:BAD_INIT_RANGE|BAD_SEG_RANGE|NO_SEGMENTS|NO_MOOF_IN_HEAD|KEY_MISSING|LOGIN_REQUIRED|UNAVAILABLE|TIMEOUT|TRANSPORT|INVALID_RESPONSE)$/,
+  /^category=(?:account|quality|unavailable|rateLimited|network|play|unknown)$/,
+  /^reason=(?:needs_login|device_limit_reached|multiple_flags|multiple_accounts|unspecified|no_account_record|status_unavailable)$/,
+];
+
+// Only emit known fields, never arbitrary exception text or response bodies.
+export function sanitizeLosslessDetail(raw) {
+  const text = String(raw ?? "").slice(0, 1024);
+  const fields = text.split(/\s+/).map(field => field.split(":", 1)[0]).filter(field =>
+    diagnosticFields.some(pattern => pattern.test(field)) ||
+    (field.startsWith("reason=") && startupReasons.has(field.slice(7)))
   );
-  text = text.replace(/\s+/g, " ").trim();
-  if (text.length > 160) text = text.slice(0, 157) + "...";
-  return text;
+  if (/https?:\/\//i.test(text)) fields.push("<url>");
+  if (/\btoken\s*[:=]/i.test(text)) fields.push("token=<redacted>");
+  return fields.join(" ").slice(0, 160) || "unclassified";
+}
+
+export function playbackNotice(detail) {
+  const zh = /^zh/i.test(host.language?.() ?? "");
+  if (detail.includes("reason=needs_login")) return zh ? "播放会话失效，请退出后重新登录。" : "Playback session expired. Sign out and sign in again.";
+  if (detail.includes("reason=device_limit_reached")) return zh ? "设备授权已达上限。" : "Device authorization limit reached.";
+  if (detail.includes("category=account")) return zh ? "播放授权失败，具体原因未确认。" : "Playback authorization failed. Cause unknown.";
+  return "";
 }
 
 function losslessPrepareError(detail) {
@@ -672,7 +699,7 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
         if (message.startsWith("AMDL_UNAVAILABLE")) {
           throw Object.assign(
             error("setup", "The amdl backend is unavailable on this platform. Use AAC quality."),
-            { amdlUnavailable: true }
+            { amdlUnavailable: true, detail: sanitizeLosslessDetail(message) }
           );
         }
         throw losslessPrepareError(
@@ -697,6 +724,11 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
   const registered = await registerSongUrl(state, id, maxRate, budgetMs);
   if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
   checkAccount(state);
+  if (!state.reportedAlac || state.lastNotice) {
+    console.log(`[lossless] stage=stream_prepare tier=${mode} result=alac`);
+    state.reportedAlac = true;
+    state.lastNotice = "";
+  }
   const result = { url: registered.url, type: "m4a", quality: "lossless" };
   // size 供宿主缓存元数据使用(Size 归真;缺失时宿主记录 0)
   if (Number.isSafeInteger(registered.size) && registered.size > 0) result.size = registered.size;
@@ -737,6 +769,7 @@ export async function losslessStatus() {
     base,
     amdlState,
     amdlUrl: body.amdlUrl ?? null,
+    playbackCheck: amdlState === "ready" && body.loginProbe === "alac" ? "probe_passed" : "unverified",
     status: body.status
   };
 }
@@ -746,7 +779,12 @@ export async function amdlAuthStatus(opts = {}) {
   const base = await authBase(opts);
   const r = await fetch(`${base}/apple-music/status`, { signal: AbortSignal.timeout(25000) });
   const body = (await r.json().catch(() => null)) ?? {};
-  return { base, amdlState: body.amdlState ?? "down", amdlUrl: body.amdlUrl ?? null };
+  const amdlState = ["ready", "login-required"].includes(body.amdlState) ? body.amdlState : "down";
+  // "ready" is the legacy login state. Only a probe can verify quality.
+  const loginProbe = ["alac", "non_alac", "tier_mismatch"].includes(body.loginProbe) ? body.loginProbe
+    : body.loginProbe ? sanitizeLosslessDetail(body.loginProbe) : "unchecked";
+  const startupReason = startupReasons.has(body.startupReason) ? body.startupReason : "";
+  return { base, amdlState, loginProbe, probePending: body.loginProbe === "", startupReason, amdlUrl: body.amdlUrl ?? null };
 }
 
 /**
@@ -758,6 +796,7 @@ export async function amdlSignIn() {
   if (status.amdlState !== "login-required") {
     return { ...status, action: status.amdlState === "ready" ? "ready" : "not-needed" };
   }
+  console.log("[lossless] stage=login_route action=engine_login");
   const loginUrl = `${status.base}/login`;
   const cookiesOf = status.base.replace(/\/[0-9a-f]{32}$/, "");
   if (typeof host.webSignIn !== "function" || webViewUnavailableHost === host) {
@@ -784,6 +823,7 @@ export async function amdlSignIn() {
 /** 回退到系统浏览器打开 /login 后轮询等待 amdl 变为 ready(期间保持 sidecar 存活并校验登录代次)。 */
 export async function waitForAmdlReady({ timeoutMs = 5 * 60 * 1000, intervalMs = 1000, epoch } = {}) {
   const deadline = Date.now() + timeoutMs;
+  let probeDeadline = 0;
   while (Date.now() < deadline) {
     await new Promise((resolve) => {
       const done = () => {
@@ -803,7 +843,14 @@ export async function waitForAmdlReady({ timeoutMs = 5 * 60 * 1000, intervalMs =
       if (epoch !== undefined && epoch !== sidecarSignInEpoch) {
         return { amdlState: "cancelled" };
       }
-      if (status.amdlState === "ready" || status.amdlState === "down") return status;
+      if (status.amdlState === "down") return status;
+      if (status.amdlState === "ready") {
+        // Browser login can finish before the page posts its quality check.
+        // Keep older helpers and AAC immediate, and never block login indefinitely.
+        if (!status.probePending || policy() === "aac") return status;
+        if (!probeDeadline) probeDeadline = Math.min(deadline, Date.now() + 14000);
+        if (Date.now() + intervalMs >= probeDeadline) return status;
+      }
     } catch {
       // 用户仍在浏览器内操作或瞬时超时,继续等待直到截止
     }
@@ -819,7 +866,8 @@ export async function amdlMediaToken() {
   });
   const body = (await res.json().catch(() => null)) ?? {};
   if (body.code !== 200 || !body.token) {
-    throw error("setup", String(body.message || "amdl media-user-token unavailable"));
+    console.log(`[lossless] stage=account_token code=${Number.isInteger(body.code) ? body.code : "invalid_response"}`);
+    throw error("setup", "amdl media-user-token unavailable");
   }
   return { token: body.token, account: body.account, region: body.region };
 }
@@ -831,16 +879,23 @@ export async function amdlLogout({ timeoutMs = 20000 } = {}) {
   try {
     const base = await raceDeadline(authBase(), deadline, "timeout");
     const remaining = deadline - Date.now();
-    if (remaining <= 500) return;
+    if (remaining <= 500) throw new Error("timeout");
     const res = await fetch(`${base}/apple-music/amdl/logout`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
       signal: AbortSignal.timeout(remaining),
     });
-    await res.json().catch(() => null);
+    const result = await res.json().catch(() => null);
+    const confirmed = res.ok && result?.code === 200 && result?.ok !== false;
+    const reason = ["ambiguous", "list_error", "no_account_record", "engine_down", "still_logged_in",
+      "status_unavailable", "invalid_request"].includes(result?.reason) ? result.reason : "unconfirmed";
+    const outcome = confirmed ? (result.skipped ? "already_signed_out" : "ok") : reason;
+    console.log(`[lossless] stage=logout result=${outcome}`);
+    return confirmed;
   } catch {
-    /* 忽略:登出联动失败不阻塞插件登出 */
+    console.log("[lossless] stage=logout result=unavailable");
+    return false;
   } finally {
     stopAuthSidecar({ force: true });
   }
@@ -1112,13 +1167,22 @@ export async function stream({ id }) {
         } catch (cause) {
           checkAccount(state);
           if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
+          state.reportedAlac = false;
+          const reason = cause?.amdlLogin ? "login_required" : cause?.amdlUnavailable ? "engine_down"
+            : cause?.diagnostic === "process_denied" ? "process_denied"
+            : cause?.code === "setup" ? "helper_start_failed" : "prepare_failed";
           if (cause?.amdlLogin || cause?.amdlUnavailable || cause?.code === "setup") {
-            losslessDisable(state, 5 * 60 * 1000, cause.message);
+            losslessDisable(state, 5 * 60 * 1000, reason);
           }
           const detail = cause?.detail ? ` (${cause.detail})` : "";
+          const notice = playbackNotice(detail);
+          if (notice && state.lastNotice !== notice) {
+            state.lastNotice = notice;
+            try { host.ui?.toast?.(notice); } catch {}
+          }
           console.log(
             `[playback] ${id} online lossless (${mode}) unavailable, falling back to AAC: ` +
-            `${cause?.code ?? "failed"} ${cause?.message ?? cause}${detail}`
+            `stage=stream_prepare reason=${reason}${detail}`
           );
         }
       }

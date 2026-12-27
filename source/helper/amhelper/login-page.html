@@ -61,11 +61,11 @@
   'use strict';
   var ZH = {
     title: 'Apple Music 登录',
-    sub: '登录一次即可使用在线无损与高解析度无损;凭据只提交到本机。',
+    sub: '登录后将分别检查账号连接和所选音质。',
     user: 'Apple ID', pass: '密码', code: '两步验证码', login: '登录', submit: '提交验证码', back: '返回',
     loggingIn: '正在登录…', verifying: '正在验证…',
     codeSent: 'Apple 已向你的受信任设备推送验证码,请输入 6 位数字。',
-    done: '登录成功',
+    done: '账号已登录',
     fail: '登录失败:',
     needFields: '请输入 Apple ID 和密码。', needCode: '请输入验证码。',
     errAuth: 'Apple ID 或密码不正确,请重试。',
@@ -89,7 +89,7 @@
   };
   var EN = {
     title: 'Apple Music sign in',
-    sub: 'Sign in once to unlock online lossless and Hi-Res lossless. Credentials go only to this machine.',
+    sub: 'Account connectivity and selected quality are checked separately.',
     user: 'Apple ID', pass: 'Password', code: 'Two-step code', login: 'Sign in', submit: 'Submit code', back: 'Back',
     loggingIn: 'Signing in…', verifying: 'Verifying…',
     codeSent: 'Apple sent a code to your trusted device. Enter the 6 digits.',
@@ -160,19 +160,25 @@
     if (tier === 'aac') return Promise.resolve(S.checkAac);
     var maxRate = tier === 'hires' ? 192000 : 48000;
     // 固定测试曲《听见下雨的声音》(944321451,有 Hi-Res/无损/AAC 全档位):只 resolve 不拉流
-    return post('apple-music/amdl/probe', { id: '944321451', maxRate }).then(function (w) {
+    return post('apple-music/amdl/probe', { id: '944321451', maxRate, loginCheck: true }).then(function (w) {
       var j = w.j || {};
       if (j.code === 200) {
         var khz = j.rate ? (Math.round(j.rate / 100) / 10) + 'kHz' : '?';
         var got = String(j.codec || '').toUpperCase() + ' ' + khz + '/' + (j.bits || '?') + 'bit';
-        var ok = tier === 'hires' ? j.quality === 'hires' : (j.quality === 'lossless' && j.rate > 0 && j.rate <= 48000);
-        if (ok) return S.checkOk + got + ' ✓';
+        if (j.verdict === 'alac' && String(j.codec).toLowerCase() === 'alac') return S.checkOk + got + ' ✓';
         return S.checkOk + got + (j.fallback ? ' (fallback: ' + j.fallback + ')' : '') + ' ✗ ' + S.mismatch;
       }
       if (j.code === 503) {
         return S.checkFail + ' ' + (/AMDL_LOGIN_REQUIRED/.test(String(j.message || '')) ? S.checkNotSigned : S.checkUnavailable);
       }
-      return S.checkFail + ' ' + (j.message || ('code ' + j.code));
+      var m = String(j.message || '');
+      if (m.indexOf('category=account') >= 0) {
+        var zh = S === ZH;
+        if (m.indexOf('reason=needs_login') >= 0) return S.checkFail + (zh ? ' 播放会话需重新登录。' : ' Playback requires sign-in again.');
+        if (m.indexOf('reason=device_limit_reached') >= 0) return S.checkFail + (zh ? ' 设备授权已达上限。' : ' Device limit reached.');
+        return S.checkFail + (zh ? ' 播放授权失败，具体原因未确认。' : ' Playback authorization failed. Cause unknown.');
+      }
+      return S.checkFail + ' ' + (m || ('code ' + j.code));
     }).catch(function () { return S.checkFail + ' ' + S.checkUnavailable; });
   }
   function checkAccount() {
@@ -192,18 +198,20 @@
   function done() {
     $('form1').hidden = true; $('form2').hidden = true; msg('');
     $('done').hidden = false;
-    // 登录成功后在页面里做一次「测试连接」:账号连接 + 音质档位自检(不再另弹 toast)
+    // 登录后分别检查账号连接和音质。
     $('acct').hidden = false; $('acct').textContent = S.acctWait; $('acct').className = '';
     $('check').hidden = false; $('check').textContent = S.checkWait; $('check').className = '';
     Promise.all([checkAccount(), checkTier()]).then(function (rs) {
       mark($('acct'), rs[0]);
       mark($('check'), rs[1]);
-      // 结果停留 ~1.5 秒后再发完成信号(宿主看到 cookie 后最多 0.4 秒关窗)
+      var failed = rs[0].indexOf(S.acctFail) === 0 || rs[1].indexOf(S.checkFail) === 0 || rs[1].indexOf('✗') >= 0;
+      if (rs[1].indexOf(S.checkFail) === 0) $('check').className = 'bad';
+      // 失败时延长结果停留时间后再发完成信号(宿主看到 cookie 后最多 0.4 秒关窗)
       setTimeout(function () {
         // 宿主 host.webSignIn 等待的完成信号(同源 127.0.0.1 的 cookie);浏览器里无副作用
         try { document.cookie = 'amdl_login=ok; Path=/; SameSite=Lax'; } catch (e) {}
         setTimeout(function () { try { window.close(); } catch (e) {} }, 1500);
-      }, 1500);
+      }, failed ? 4500 : 1500);
     });
   }
   function post(path, body) {

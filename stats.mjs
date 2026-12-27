@@ -2,7 +2,7 @@
 // (仅匿名安装 ID、插件版本、平台)。仅 2xx 成功响应后落盘当日标记，网络异常按 10 分钟
 // 内存退避避免锁死全天；失败静默、不阻塞任何功能，不发送账号、令牌、Cookie、歌曲、歌词或设置。
 export const STATS_URL = "https://xfverse.fun/amstats/v1/heartbeat";
-export const STATS_VERSION = "0.2.2";
+export const STATS_VERSION = "0.2.3";
 export const STATS_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const STATS_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const STATS_RETRY_MS = 10 * 60 * 1000;

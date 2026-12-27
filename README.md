@@ -7,7 +7,7 @@
 **在 YesPlayMusic 里听 Apple Music 无损与 Hi-Res，看双语逐字歌词。**
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.2"><img src="https://img.shields.io/badge/v0.2.2-22C55E?style=flat-square" alt="v0.2.2"></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/v0.2.3-22C55E?style=flat-square" alt="v0.2.3"></a>
   <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
@@ -16,7 +16,7 @@
 <p>
   <strong>简体中文</strong> · <a href="README.en.md">English</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip"><strong>下载 v0.2.2</strong></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>下载 v0.2.3</strong></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#界面预览">界面预览</a> · <a href="#三步开始听歌">三步上手</a> · <a href="#歌词与-ai-翻译">歌词与 AI</a> · <a href="#常见问题">常见问题</a>
 </p>
@@ -108,7 +108,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 如果链接无法识别，改用安装包直链：
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip
 ```
 
 ### 2. 打开权限并登录
@@ -226,7 +226,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jd
 <div align="center">
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip"><strong>下载 v0.2.2</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>下载 v0.2.3</strong></a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">全部版本</a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">问题反馈</a> ·
   <a href="LICENSE">AGPL-3.0</a> ·

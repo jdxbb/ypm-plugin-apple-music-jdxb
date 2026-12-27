@@ -6,6 +6,10 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.2.3 登录和在线无损诊断
+
+本版更新了插件的登录及播放模块，以及统一助手的登录页和状态检查。对应源码在 `source/helper/amhelper/`，构建方式沿用 0.2.1。各平台产物和输入文件的 SHA-256 见 [0.2.3 构建摘要](jdxb.apple-music-0.2.3.zip.build.json)。
+
 ## 0.2.1 统一纯 Go 助手、Windows 在线无损与双端 amdl / Packaging and corresponding source
 
 0.2.1 将原 `bin/amlocal*` 与原 Node.js sidecar（`bin/amserver` + `helper/server/*.js`）合并为单一纯 Go 多模式二进制 `bin/amhelper*`（对应完整 Go 源码见 `source/helper/amhelper/`，AGPL-3.0-only），运行期彻底移除 Node.js 依赖，同时新增补丁版 `helper/amdl/amdl-windows-amd64.exe` 以在 Windows x64 / ARM64 开箱支持在线无损与一次登录；进程权限相对 0.2.0 由 12 项收敛至 7 项（`PermissionsGrow === false`）。

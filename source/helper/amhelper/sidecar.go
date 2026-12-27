@@ -109,6 +109,7 @@ type sidecarServer struct {
 	logMu      sync.Mutex
 	planMu     sync.Mutex
 	planEpoch  uint64
+	loginProbe string // guarded by planMu, scoped to login epoch
 	planCtx    context.Context
 	planCancel context.CancelFunc
 	plans      map[string]*amdlPlan
@@ -230,6 +231,7 @@ func sanitizeErrForLog(err error) string {
 func (s *sidecarServer) clearPlans() {
 	s.planMu.Lock()
 	s.planEpoch++
+	s.loginProbe = ""
 	clear(s.plans)
 	clear(s.inflight)
 	oldCancel := s.planCancel
@@ -375,15 +377,27 @@ func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			amdlState = a.getStatus().State
 			amdlURL = a.base
 		}
+		s.planMu.Lock()
+		loginProbe := s.loginProbe
+		s.planMu.Unlock()
+		reason := ""
+		if amdlState == "down" {
+			reason = s.amdl.unavailableReason()
+		}
+		if amdlState != "ready" {
+			loginProbe = ""
+		}
 		stStr := "logout"
 		if amdlState == "ready" {
 			stStr = "login"
 		}
 		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code":      200,
-			"status":    stStr,
-			"amdlState": amdlState,
-			"amdlUrl":   amdlURL,
+			"code":          200,
+			"status":        stStr,
+			"amdlState":     amdlState,
+			"loginProbe":    loginProbe,
+			"startupReason": reason,
+			"amdlUrl":       amdlURL,
 		})
 
 	case pathname == "/apple-music/amdl/songUrl" && r.Method == http.MethodPost:
@@ -500,8 +514,16 @@ func (s *sidecarServer) handleAmdlLogin(w http.ResponseWriter, r *http.Request, 
 			statusNote = fmt.Sprint(defaultVal(errObj["code"], ""))
 		}
 	}
-	s.perfLog(fmt.Sprintf("%s %d %s", tag, resp.StatusCode, sanitizeLogField(statusNote)))
+	switch statusNote {
+	case "logged_in", "needs_2fa", "authentication_failed", "account_limit_reached", "device_limit_reached", "session_expired", "reauth_required", "invalid_request", "upstream_timeout":
+	default:
+		statusNote = "unclassified"
+	}
+	s.perfLog(fmt.Sprintf("%s %d %s", tag, resp.StatusCode, statusNote))
 	if resp.StatusCode == http.StatusOK {
+		if statusNote == "logged_in" {
+			s.clearPlans()
+		}
 		refCtx, refCancel := context.WithTimeout(r.Context(), 2*time.Second)
 		s.amdl.refresh(refCtx, a)
 		refCancel()
@@ -521,7 +543,7 @@ func (s *sidecarServer) handleAccount(w http.ResponseWriter, r *http.Request) {
 	t0 := time.Now()
 	if a == nil || a.getStatus().State == "down" {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+			"code": 503, "message": "AMDL_UNAVAILABLE reason=" + s.amdl.unavailableReason(),
 		})
 		return
 	}
@@ -601,13 +623,19 @@ func (s *sidecarServer) handleAccount(w http.ResponseWriter, r *http.Request) {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	_ = json.NewDecoder(io.LimitReader(apiRes.Body, 1<<20)).Decode(&sfBody)
+	decodeErr := json.NewDecoder(io.LimitReader(apiRes.Body, 1<<20)).Decode(&sfBody)
 	if apiRes.StatusCode >= 200 && apiRes.StatusCode < 300 {
 		sf := ""
 		if len(sfBody.Data) > 0 {
 			sf = sfBody.Data[0].ID
 		}
-		s.perfLog(fmt.Sprintf("amdlAccount ok %dms storefront=%s", time.Since(t0).Milliseconds(), sf))
+		// Mirror account.mjs readStorefront. A 2xx alone cannot verify a session.
+		if decodeErr != nil || len(sf) != 2 || sf[0] < 'a' || sf[0] > 'z' || sf[1] < 'a' || sf[1] > 'z' {
+			s.perfLog("amdlAccount fail AMDL_INVALID_STOREFRONT")
+			sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": "AMDL_INVALID_STOREFRONT"})
+			return
+		}
+		s.perfLog(fmt.Sprintf("amdlAccount ok %dms", time.Since(t0).Milliseconds()))
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "storefront": sf})
 		return
 	}
@@ -622,7 +650,7 @@ func (s *sidecarServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	a := s.amdl.ensureFresh(r.Context())
 	if a == nil || a.getStatus().State == "down" {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+			"code": 503, "message": "AMDL_UNAVAILABLE reason=" + s.amdl.unavailableReason(),
 		})
 		return
 	}
@@ -648,14 +676,10 @@ func (s *sidecarServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		Account string `json:"account"`
 		Region  string `json:"region"`
 		Source  string `json:"source"`
-		Error   *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
 	}
-	_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body)
-	if res.StatusCode >= 200 && res.StatusCode < 300 && body.Token != "" {
-		s.perfLog(fmt.Sprintf("amdlToken ok region=%s", sanitizeLogField(body.Region)))
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body)
+	if decodeErr == nil && res.StatusCode >= 200 && res.StatusCode < 300 && body.Token != "" {
+		s.perfLog("amdlToken ok")
 		sidecarSendJSON(w, http.StatusOK, map[string]any{
 			"code":    200,
 			"token":   body.Token,
@@ -665,100 +689,174 @@ func (s *sidecarServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	errCode := ""
-	errMsg := "token unavailable"
-	if body.Error != nil {
-		errCode = body.Error.Code
-		if body.Error.Message != "" {
-			errMsg = body.Error.Message
-		}
-	}
 	code := res.StatusCode
-	if code == 0 {
+	if code < 400 {
 		code = 502
 	}
-	s.perfLog(fmt.Sprintf("amdlToken fail %d %s", res.StatusCode, sanitizeLogField(errCode)))
-	sidecarSendJSON(w, http.StatusOK, map[string]any{"code": code, "message": errMsg})
+	s.perfLog(fmt.Sprintf("amdlToken fail http=%d", res.StatusCode))
+	sidecarSendJSON(w, http.StatusOK, map[string]any{"code": code, "message": "AMDL_TOKEN_UNAVAILABLE"})
 }
 
 func (s *sidecarServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.clearPlans()
+	fail := func(reason string) {
+		s.perfLog("amdlLogout unconfirmed reason=" + reason)
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "ok": false, "reason": reason})
+	}
 	a := s.amdl.ensureFresh(r.Context())
-	if a == nil || a.getStatus().State != "ready" {
+	if a == nil || a.getStatus().State == "down" {
+		fail("engine_down")
+		return
+	}
+	if a.getStatus().State == "login-required" {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true, "skipped": true})
 		return
 	}
 	var body struct {
 		Account string `json:"account"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
-	accountID := strings.TrimSpace(body.Account)
-	if accountID == "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/api/v1/accounts", nil)
-		res, err := s.amdlClient.Do(req)
-		cancel()
-		if err == nil {
-			var listBody struct {
-				Accounts []struct {
-					ID      string `json:"id"`
-					Default bool   `json:"default"`
-				} `json:"accounts"`
-			}
-			_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&listBody)
-			res.Body.Close()
-			for _, acc := range listBody.Accounts {
-				if acc.Default {
-					accountID = acc.ID
-					break
-				}
-			}
-			if accountID == "" && len(listBody.Accounts) > 0 {
-				accountID = listBody.Accounts[0].ID
-			}
-		}
-	}
-	if accountID == "" {
-		s.perfLog("amdlLogout skipped (no account)")
-		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true, "skipped": true})
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		fail("invalid_request")
 		return
 	}
+	accountID := strings.TrimSpace(body.Account)
+	if accountID == "" {
+		// Logged-out rows remain in the engine's list. Never guess which
+		// account to sign out when more than one live record is present.
+		accounts, ok := s.engineAccounts(r.Context(), a.base, 5*time.Second)
+		if !ok {
+			fail("list_error")
+			return
+		}
+		if len(accounts) > 1 {
+			fail("ambiguous")
+			return
+		}
+		if len(accounts) != 1 || accounts[0].ID == "" {
+			fail("no_account_record")
+			return
+		}
+		accountID = accounts[0].ID
+	}
 	payload, _ := json.Marshal(map[string]string{"account_id": accountID})
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/api/v1/wrapper/logout", strings.NewReader(string(payload)))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := s.amdlClient.Do(req)
-	if err != nil {
-		safeErr := sanitizeErrForLog(err)
-		s.perfLog(fmt.Sprintf("amdlLogout fail %s", safeErr))
-		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
-		return
+	if err == nil {
+		io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
+		res.Body.Close()
 	}
-	defer res.Body.Close()
-	var out struct {
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out)
+	// Read back even on transport failure. Do not retry the write.
 	s.clearPlans()
 	s.amdl.refresh(r.Context(), a)
-	s.perfLog(fmt.Sprintf("amdlLogout %d", res.StatusCode))
-	respObj := map[string]any{"code": res.StatusCode}
-	if res.StatusCode >= 200 && res.StatusCode < 300 {
-		respObj["code"] = 200
+	switch a.getStatus().State {
+	case "login-required":
+		s.perfLog("amdlLogout confirmed")
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true})
+	case "ready":
+		fail("still_logged_in")
+	default:
+		fail("status_unavailable")
 	}
-	if out.Error != nil && out.Error.Message != "" {
-		respObj["message"] = out.Error.Message
+}
+
+// Only allow enumerated diagnostic fields across the host boundary.
+// A wrapper login record alone says nothing about playback authorization.
+type resolveFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type engineAccount struct {
+	ID         string `json:"id"`
+	State      string `json:"state"`
+	NeedsLogin bool   `json:"needs_login"`
+	Limited    bool   `json:"device_limit_reached"`
+}
+
+func (s *sidecarServer) engineAccounts(ctx context.Context, base string, timeout time.Duration) ([]engineAccount, bool) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/accounts", nil)
+	if err != nil {
+		return nil, false
 	}
-	sidecarSendJSON(w, http.StatusOK, respObj)
+	res, err := s.amdlClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer res.Body.Close()
+	var data struct {
+		Accounts []engineAccount `json:"accounts"`
+	}
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<18)).Decode(&data) != nil || data.Accounts == nil {
+		return nil, false
+	}
+	active := data.Accounts[:0]
+	for _, a := range data.Accounts {
+		switch a.State {
+		case "active", "":
+			active = append(active, a)
+		case "missing":
+			continue
+		default:
+			return nil, false
+		}
+	}
+	return active, true
+}
+
+func (s *sidecarServer) accountHint(ctx context.Context, base string) string {
+	accounts, ok := s.engineAccounts(ctx, base, 1200*time.Millisecond)
+	if !ok {
+		return "status_unavailable"
+	}
+	switch len(accounts) {
+	case 0:
+		return "no_account_record"
+	case 1:
+		a := accounts[0]
+		if a.Limited && a.NeedsLogin {
+			return "multiple_flags"
+		}
+		if a.Limited {
+			return "device_limit_reached"
+		}
+		if a.NeedsLogin {
+			return "needs_login"
+		}
+		return "unspecified"
+	default:
+		return "multiple_accounts"
+	}
+}
+
+func (s *sidecarServer) resolveDiagnostic(ctx context.Context, base string, status int, failure *resolveFailure) string {
+	prefix := fmt.Sprintf("AMDL_HTTP_%d", status)
+	if failure == nil {
+		return prefix + " category=unknown"
+	}
+	if failure.Code == "authentication_failed" && failure.Message == "account" {
+		return prefix + " category=account reason=" + s.accountHint(ctx, base)
+	}
+	switch failure.Message {
+	case "network", "quality", "unavailable", "rateLimited", "play":
+		return prefix + " category=" + failure.Message
+	}
+	switch failure.Code {
+	case "resolve_failed", "authentication_failed", "feature_unavailable", "upstream_error", "upstream_rate_limited", "invalid_song_id":
+		return "AMDL_RESOLVE_" + failure.Code + " " + prefix
+	}
+	return prefix + " category=unknown"
 }
 
 func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 	var params struct {
-		ID      string `json:"id"`
-		MaxRate int    `json:"maxRate"`
+		LoginCheck bool   `json:"loginCheck"`
+		ID         string `json:"id"`
+		MaxRate    int    `json:"maxRate"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&params); err != nil {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 400, "message": "invalid JSON body"})
@@ -768,21 +866,30 @@ func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 404, "message": "missing id"})
 		return
 	}
+	s.planMu.Lock()
+	epoch := s.planEpoch
+	s.planMu.Unlock()
+	report := func(code int, message string) {
+		if params.LoginCheck {
+			s.planMu.Lock()
+			if epoch == s.planEpoch {
+				s.loginProbe = message
+			}
+			s.planMu.Unlock()
+		}
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": code, "message": message})
+	}
 	safeID := sanitizeLogField(params.ID)
 	a := s.amdl.ensureFresh(r.Context())
 	t0 := time.Now()
 	if a == nil || a.getStatus().State == "down" {
 		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms AMDL_UNAVAILABLE", safeID, time.Since(t0).Milliseconds()))
-		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
-		})
+		report(503, "AMDL_UNAVAILABLE reason="+s.amdl.unavailableReason())
 		return
 	}
 	if a.getStatus().State == "login-required" {
 		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms AMDL_LOGIN_REQUIRED", safeID, time.Since(t0).Milliseconds()))
-		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code": 503, "message": "AMDL_LOGIN_REQUIRED:amdl 未登录 Apple ID",
-		})
+		report(503, "AMDL_LOGIN_REQUIRED")
 		return
 	}
 	level := "lossless"
@@ -799,17 +906,17 @@ func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	res, err := s.amdlClient.Do(req)
 	if err != nil {
-		safeErr := sanitizeErrForLog(err)
+		safeErr := "AMDL_TRANSPORT"
+		if errors.Is(err, context.DeadlineExceeded) {
+			safeErr = "AMDL_TIMEOUT"
+		}
 		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), safeErr))
-		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		report(502, safeErr)
 		return
 	}
 	defer res.Body.Close()
 	var body struct {
-		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Error  *resolveFailure `json:"error"`
 		Result *struct {
 			Codec            string `json:"codec"`
 			SampleRate       int    `json:"sample_rate"`
@@ -819,19 +926,11 @@ func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 			FallbackReason   string `json:"fallback_reason"`
 		} `json:"result"`
 	}
-	_ = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body)
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body)
 	if res.StatusCode < 200 || res.StatusCode >= 300 || body.Error != nil {
-		code := strconv.Itoa(res.StatusCode)
-		msg := ""
-		if body.Error != nil {
-			if body.Error.Code != "" {
-				code = body.Error.Code
-			}
-			msg = body.Error.Message
-		}
-		fullMsg := fmt.Sprintf("AMDL_RESOLVE_%s:%s", code, msg)
-		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), sanitizeLogField(fullMsg)))
-		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": fullMsg})
+		fullMsg := s.resolveDiagnostic(r.Context(), a.base, res.StatusCode, body.Error)
+		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), fullMsg))
+		report(502, fullMsg)
 		return
 	}
 	codec, quality, requested, fallback := "", "", "", ""
@@ -844,11 +943,30 @@ func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 		requested = body.Result.RequestedQuality
 		fallback = body.Result.FallbackReason
 	}
-	s.perfLog(fmt.Sprintf("amdlProbe %s ok %dms level=%s codec=%s rate=%d bits=%d q=%s fallback=%s",
-		safeID, time.Since(t0).Milliseconds(), level, sanitizeLogField(codec), rate, bits, sanitizeLogField(quality), sanitizeLogField(fallback)))
+	if decodeErr != nil || body.Result == nil || codec == "" {
+		report(502, "AMDL_INVALID_RESPONSE")
+		return
+	}
+	verdict := "non_alac"
+	if strings.EqualFold(codec, "alac") {
+		verdict = "tier_mismatch"
+		if quality == level && ((level == "hires" && rate > 48000 && rate <= 192000) || (level == "lossless" && rate > 0 && rate <= 48000)) {
+			verdict = "alac"
+		}
+	}
+	if params.LoginCheck {
+		s.planMu.Lock()
+		if epoch == s.planEpoch {
+			s.loginProbe = verdict
+		}
+		s.planMu.Unlock()
+	}
+	s.perfLog(fmt.Sprintf("amdlProbe %s result=%s %dms level=%s rate=%d bits=%d",
+		safeID, verdict, time.Since(t0).Milliseconds(), level, rate, bits))
 	sidecarSendJSON(w, http.StatusOK, map[string]any{
 		"code":      200,
 		"codec":     codec,
+		"verdict":   verdict,
 		"rate":      rate,
 		"bits":      bits,
 		"quality":   quality,
@@ -935,13 +1053,14 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("AMDL_HTTP_%d", res.StatusCode)
+		var failed struct {
+			Error *resolveFailure `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 1<<16)).Decode(&failed)
+		return nil, errors.New(s.resolveDiagnostic(ctx, amdlBase, res.StatusCode, failed.Error))
 	}
 	var body struct {
-		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Error  *resolveFailure `json:"error"`
 		Result *struct {
 			Codec            string `json:"codec"`
 			BitDepth         int    `json:"bit_depth"`
@@ -973,11 +1092,7 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 		return nil, err
 	}
 	if body.Error != nil {
-		code := body.Error.Code
-		if code == "" {
-			code = "ERR"
-		}
-		return nil, fmt.Errorf("AMDL_RESOLVE_%s:%s", code, body.Error.Message)
+		return nil, errors.New(s.resolveDiagnostic(ctx, amdlBase, res.StatusCode, body.Error))
 	}
 	r := body.Result
 	if r == nil || r.MediaURL == "" || r.InitRange == nil {
@@ -1361,7 +1476,7 @@ func (s *sidecarServer) handleSongURL(w http.ResponseWriter, r *http.Request) {
 	if a == nil || a.getStatus().State == "down" {
 		s.perfLog(fmt.Sprintf("amdlSongUrl %s fail %dms AMDL_UNAVAILABLE", safeID, time.Since(t0).Milliseconds()))
 		sidecarSendJSON(w, http.StatusOK, map[string]any{
-			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+			"code": 503, "message": "AMDL_UNAVAILABLE reason=" + s.amdl.unavailableReason(),
 		})
 		return
 	}

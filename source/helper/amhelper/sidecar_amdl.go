@@ -168,15 +168,15 @@ func queryAmdlStatus(parent context.Context, client *http.Client, base string, t
 	}
 	var body struct {
 		Ready          bool     `json:"ready"`
-		LoggedIn       bool     `json:"logged_in"`
+		LoggedIn       *bool    `json:"logged_in"`
 		Regions        []string `json:"regions"`
 		LoginSupported bool     `json:"login_supported"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body); err != nil || body.LoggedIn == nil {
 		return amdlStatusInfo{State: "down", Regions: []string{}}
 	}
 	state := "down"
-	if body.LoggedIn {
+	if *body.LoggedIn {
 		state = "ready"
 	} else if body.Ready {
 		state = "login-required"
@@ -189,7 +189,7 @@ func queryAmdlStatus(parent context.Context, client *http.Client, base string, t
 		State:          state,
 		Regions:        regions,
 		Ready:          body.Ready,
-		LoggedIn:       body.LoggedIn,
+		LoggedIn:       *body.LoggedIn,
 		LoginSupported: body.LoginSupported,
 	}
 }
@@ -206,10 +206,37 @@ type amdlManager struct {
 	stopCtx    context.Context
 	stopCancel context.CancelFunc
 
-	mu       sync.Mutex
-	inst     *amdlInstance
-	starting *amdlStartCall
-	stopped  bool
+	mu           sync.Mutex
+	inst         *amdlInstance
+	starting     *amdlStartCall
+	startFailure string
+	stopped      bool
+}
+
+func startupReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, os.ErrPermission):
+		return "engine_permission"
+	case errors.Is(err, os.ErrNotExist), strings.HasPrefix(err.Error(), "AMDL_BINARY_NOT_FOUND"):
+		return "engine_missing"
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "启动超时"):
+		return "engine_timeout"
+	case strings.HasPrefix(err.Error(), "mkdir amdl"):
+		return "data_dir_failed"
+	default:
+		return "engine_start_failed"
+	}
+}
+
+func (m *amdlManager) unavailableReason() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.startFailure != "" {
+		return m.startFailure
+	}
+	return "engine_status_failed"
 }
 
 func newAmdlManager(cfg sidecarConfig, client *http.Client) *amdlManager {
@@ -253,6 +280,7 @@ func (m *amdlManager) ensure(ctx context.Context) (*amdlInstance, bool) {
 		if call == nil {
 			call = &amdlStartCall{done: make(chan struct{})}
 			m.starting = call
+			m.startFailure = ""
 			isStarter = true
 			go func(c *amdlStartCall) {
 				inst, err := m.startOnce(m.stopCtx)
@@ -264,6 +292,7 @@ func (m *amdlManager) ensure(ctx context.Context) (*amdlInstance, bool) {
 
 				var toKill *amdlInstance
 				m.mu.Lock()
+				m.startFailure = startupReason(err)
 				if err == nil && !m.stopped && inst != nil && inst.alive() {
 					m.inst = inst
 				} else if inst != nil {
@@ -277,7 +306,7 @@ func (m *amdlManager) ensure(ctx context.Context) (*amdlInstance, bool) {
 				}
 
 				if err != nil && !errors.Is(err, context.Canceled) {
-					fmt.Fprintf(os.Stderr, "[amdl] 启动失败(平台未分发/环境问题): %v\n", err)
+					fmt.Fprintf(os.Stderr, "[amdl] 启动失败: %s\n", startupReason(err))
 				}
 
 				m.mu.Lock()

@@ -26,6 +26,8 @@ import {
   normalizeAlacDirectory,
   onlineLosslessSupported,
   probeTier,
+  playbackNotice,
+  sanitizeLosslessDetail,
   resolvePolicy,
   stopAuthSidecar,
   stream,
@@ -41,7 +43,14 @@ export { stream };
  */
 export async function testConnection({ settings = {} } = {}) {
   const deadline = Date.now() + 26000; // 严守宿主 30s CallTimeout，留足余量避免覆盖账号成功结果
-  const ok = await accountConnection({ settings, deadline });
+  let ok;
+  try {
+    ok = await accountConnection({ settings, deadline });
+    console.log("[lossless] stage=settings_connection result=ok");
+  } catch (cause) {
+    console.log("[lossless] stage=settings_connection result=failed");
+    throw cause;
+  }
   let suffix = "";
   try {
     suffix = await tierReport(settings, deadline);
@@ -78,10 +87,7 @@ async function tierReport(settings, deadline = Date.now() + 22000) {
     if (p.code === 200) {
       const kbps = p.rate ? `${Math.round(p.rate / 100) / 10}kHz` : "?";
       const got = `${String(p.codec || "").toUpperCase()} ${kbps}/${p.bits || "?"}bit`;
-      const match = mode === "hires"
-        ? p.quality === "hires"
-        : p.quality === "lossless" && p.rate > 0 && p.rate <= 48000;
-      if (match) return head + " → " + got + " ✓";
+      if (p.verdict === "alac") return head + " → " + got + " ✓";
       const fb = p.fallback ? ` (fallback: ${p.fallback})` : "";
       return head + " → " + got + fb + " ✗ " + host.t("does not match the selected tier");
     }
@@ -89,14 +95,17 @@ async function tierReport(settings, deadline = Date.now() + 22000) {
       return head + " ✗ " + host.t("amdl is not signed in.");
     }
     if (p.code === 503) {
-      return head + " ✗ " + host.t("amdl backend is unavailable.");
+      return head + " ✗ " + host.t("amdl backend is unavailable.") + " " + sanitizeLosslessDetail(p.message);
     }
-    return head + " ✗ " + host.t("probe failed:") + " " + String(p.message || p.code || "");
+    const detail = sanitizeLosslessDetail(p.message);
+    return head + " ✗ " + host.t("probe failed:") + " " + (playbackNotice(detail) || detail);
   } catch (cause) {
+    console.log(`[lossless] stage=settings_probe result=${cause?.diagnostic || "unavailable"}`);
+    if (cause?.diagnostic === "process_denied") return head + " ✗ " + cause.message;
     if (cause?.code === "setup") {
       return head + " ✗ " + host.t("amdl backend is unavailable.");
     }
-    return head + " ✗ " + host.t("probe failed:") + " " + String(cause?.message || cause || "");
+    return head + " ✗ " + host.t("probe failed:") + " " + sanitizeLosslessDetail(cause?.message);
   } finally {
     endAuthSidecarUse();
     stopAuthSidecar();
@@ -114,10 +123,17 @@ export async function signIn() {
   if (!manual && onlineLosslessSupported()) {
     const epoch = beginAmdlSignIn();
     let keepSidecar = false;
+    let stage = "engine_status";
+    let fallback = "engine_down";
+    const tier = resolvePolicy(host.setting("audioPolicy"));
+    console.log(`[lossless] stage=login_start tier=${tier}`);
     beginAuthSidecarUse();
     try {
       let result = await amdlSignIn();
       if (!isAmdlSignInCurrent(epoch)) return null;
+      console.log(`[lossless] stage=login_route action=${result.action}`);
+      if (result.startupReason) fallback = result.startupReason;
+      if (result.action === "pending") fallback = "login_incomplete";
       if (result.action === "cancelled") {
         throw error("signIn", "Apple Music sign-in was cancelled.");
       }
@@ -149,8 +165,12 @@ export async function signIn() {
       }
       if (result.action === "ready" || result.action === "signed-in") {
         if (!isAmdlSignInCurrent(epoch)) return null;
+        const check = result.action === "signed-in" ? result.loginProbe : "unchecked";
+        console.log(`[lossless] stage=login_probe tier=${tier} result=${check}`);
+        stage = "account_token";
         const token = await amdlMediaToken();
         if (!isAmdlSignInCurrent(epoch)) return null;
+        stage = "account_verify";
         const account = await withPreservedSidecar(() =>
           signInWithToken(token.token, { source: "amdl" }),
         );
@@ -158,6 +178,11 @@ export async function signIn() {
           return null;
         }
         clearLosslessSkip();
+        console.log(`[lossless] stage=account_login source=engine playback=${check === "alac" ? "probe_passed" : check === "unchecked" ? "unchecked" : "probe_failed"}`);
+        const notice = playbackNotice(check);
+        if (notice) {
+          try { host.ui?.toast?.(notice); } catch {}
+        }
         if (hostAborted) {
           // 宿主 v3.2.0 在 webSignIn 报错后已递增 gen，本次 signIn 返回值会被宿主忽略；
           // 会话与 amdl 登录态均已保存，提示用户再点一次「登录」即可立刻同步界面状态。
@@ -176,15 +201,40 @@ export async function signIn() {
         return account;
       }
     } catch (cause) {
-      if (cause?.code === "signIn") throw cause;
+      if (cause?.code === "signIn") {
+        console.log(`[lossless] stage=${stage} result=sign_in_incomplete`);
+        throw cause;
+      }
       if (!isAmdlSignInCurrent(epoch)) return null;
-      // amdl 路径不可用 → 回退原有网页账号登录
+      fallback = cause?.diagnostic || stage + "_failed";
+      console.log(`[lossless] stage=${stage} result=${fallback}`);
     } finally {
       endAuthSidecarUse();
       if (!keepSidecar) stopAuthSidecar();
     }
+    if (!isAmdlSignInCurrent(epoch)) return null;
+    console.log(`[lossless] stage=login_route action=web reason=${fallback} tier=${tier}`);
+    if (tier !== "aac") {
+      const zh = /^zh/i.test(host.language?.() ?? "");
+      const hint = fallback === "process_denied"
+        ? (zh ? "请在设置中允许运行本机程序并保存。" : "Allow local programs in settings and save.")
+        : (zh ? "无损登录未完成。" : "Lossless sign-in incomplete.");
+      const text = hint + (zh ? "将打开网页登录，仅用于 AAC 播放。" : " Web sign-in supports AAC only.");
+      try {
+        if (typeof host.ui?.toast === "function") host.ui.toast(text);
+        else if (typeof host.signInPrompt === "function") host.signInPrompt({text});
+      } catch { console.log("[lossless] stage=login_notice result=unavailable"); }
+    }
   }
-  return accountSignIn();
+  const route = manual ? "manual" : "web";
+  try {
+    const account = await accountSignIn();
+    console.log(`[lossless] stage=account_login source=${route} result=${account ? "connected" : "cancelled"} playback=unchecked`);
+    return account;
+  } catch (cause) {
+    console.log(`[lossless] stage=account_login source=${route} result=failed`);
+    throw cause;
+  }
 }
 
 /** 退出登录:先清插件会话(期间暂留单实例 sidecar 供登出联动复用,避免 Windows 双进程争用 amdl.db)→ 登出 amdl → 强停 sidecar。 */
@@ -195,7 +245,11 @@ export async function signOut() {
   }
   await withPreservedSidecar(() => accountSignOut());
   try {
-    await amdlLogout();
+    if (!await amdlLogout()) {
+      const zh = /^zh/i.test(host.language?.() ?? "");
+      host.ui?.toast?.(zh ? "插件已退出，但未确认无损引擎已退出。请先核对账号再切换。"
+        : "Plugin signed out. Engine sign-out is unconfirmed. Check the account before switching.");
+    }
   } catch {
     // 忽略:登出联动失败不阻塞插件登出
   } finally {

@@ -7,7 +7,7 @@
 **Listen to Lossless & Hi-Res Apple Music inside YesPlayMusic, with synced bilingual lyrics.**
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.2"><img src="https://img.shields.io/badge/v0.2.2-22C55E?style=flat-square" alt="v0.2.2"></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/v0.2.3-22C55E?style=flat-square" alt="v0.2.3"></a>
   <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
@@ -16,7 +16,7 @@
 <p>
   <a href="README.md">简体中文</a> · <strong>English</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip"><strong>Download v0.2.2</strong></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>Download v0.2.3</strong></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#screenshots">Screenshots</a> · <a href="#get-started-in-3-steps">Get Started</a> · <a href="#lyrics-and-ai-translation">Lyrics &amp; AI</a> · <a href="#troubleshooting">Troubleshooting</a>
 </p>
@@ -104,7 +104,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 If that link is not recognized, paste the direct ZIP link instead:
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip
 ```
 
 ### 2. Allow playback and sign in
@@ -222,7 +222,7 @@ Based on [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) 
 <div align="center">
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.2/jdxb.apple-music-0.2.2.zip"><strong>Download v0.2.2</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>Download v0.2.3</strong></a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">Releases</a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">Issues</a> ·
   <a href="LICENSE">AGPL-3.0</a> ·
