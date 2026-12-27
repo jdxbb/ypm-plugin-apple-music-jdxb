@@ -5,6 +5,7 @@
 //   machine translation ported from Yudaotor/lyrimuse (GPL-3.0).
 
 import { roundHadNetworkError } from "./net-guard.mjs";
+import { diagEvent } from "./diag.mjs";
 import { noteActive } from "./stats.mjs";
 import { cancelOtherSongs, selectAI, translateAI, resetAI } from "./lyrics-ai.mjs";
 import { accountStorefront, hasSession, onSessionReset, personalClient, publicCatalog } from "./account.mjs";
@@ -1703,6 +1704,7 @@ async function runLyricsForId(id, ai, deferred) {
 export async function lyrics({ id } = {}) {
   const key = String(id ?? "").trim();
   if (!key || !hasSession()) return {};
+  noteActive();
   let ai = selectAI(resolveLyricsMode(), resolveAutoTranslateMode(), resolveTargetTranslationLang());
   let deferred = false;
   if (ai && readSetting("disableAiLyricsPrefetch") === "true") {
@@ -1712,9 +1714,29 @@ export async function lyrics({ id } = {}) {
   }
   const inflightKey = `id|${deferred}|${key}|${resolveLyricsMode()}|${resolveTargetTranslationLang()}|${aiCacheMode(resolveAutoTranslateMode(),ai)}|${resolveChineseVariant()}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
-  const job = runLyricsForId(key, ai, deferred).finally(() => {
-    if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
-  });
+  const startedAt = Date.now();
+  const job = runLyricsForId(key, ai, deferred)
+    .then((res) => {
+      diagEvent("lyrics", "id_done", {
+        id: isCatalogSong(key) ? key : "library",
+        mode: resolveLyricsMode(),
+        lines: res?.lines?.length ?? 0,
+        ms: Date.now() - startedAt,
+      });
+      return res;
+    })
+    .catch((err) => {
+      diagEvent("lyrics", "id_fail", {
+        id: isCatalogSong(key) ? key : "library",
+        code: err?.code || "error",
+        status: err?.status || 0,
+        ms: Date.now() - startedAt,
+      });
+      throw err;
+    })
+    .finally(() => {
+      if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
+    });
   inflightLyrics.set(inflightKey, job);
   return job;
 }
@@ -1951,6 +1973,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
   const chineseVariant = resolveChineseVariant();
 
   if (mode === "apple-only" && !hasSession()) return null;
+  noteActive();
 
   const query = {
     title: cleanTitle,
@@ -1982,9 +2005,28 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
 
   const inflightKey = `${cacheKey}|${chineseVariant}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
-  const job = runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai }).finally(() => {
-    if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
-  });
+  const startedAt = Date.now();
+  const job = runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai })
+    .then((res) => {
+      diagEvent("lyrics", "lookup_done", {
+        mode,
+        lines: res?.lines?.length ?? 0,
+        ms: Date.now() - startedAt,
+      });
+      return res;
+    })
+    .catch((err) => {
+      diagEvent("lyrics", "lookup_fail", {
+        mode,
+        code: err?.code || "error",
+        status: err?.status || 0,
+        ms: Date.now() - startedAt,
+      });
+      throw err;
+    })
+    .finally(() => {
+      if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
+    });
   inflightLyrics.set(inflightKey, job);
   return job;
 }

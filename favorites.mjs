@@ -1,5 +1,6 @@
 import { accountStorefront, error, hasSession, onSessionReset, personalClient } from "./account.mjs";
 import { parseCatalogId } from "./catalog.mjs";
+import { diagEvent } from "./diag.mjs";
 import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { fillTrackAlbums, findLibraryId, invalidateLibrary, libraryPath, libraryPlaylists } from "./library.mjs";
 import { toTracks } from "./models.mjs";
@@ -26,11 +27,14 @@ async function getIfAvailable(client, path) {
 }
 
 const pages = visiblePages();
+const ratingEdits = new Map();
+const ratingQueueTimeoutMs = 20_000;
 let favoriteLookup;
 
 onSessionReset(() => {
   favoriteLookup = undefined;
   pages.clear();
+  ratingEdits.clear();
 });
 
 function favoritePlaylist(client) {
@@ -113,28 +117,87 @@ export async function isLiked({ ids = [] } = {}) {
   return result;
 }
 
+function isUncertainWriteError(err) {
+  if (!err) return false;
+  if (err.code === "signIn" || err.code === "unavailable" || err.code === "unsupported") return false;
+  if (Number.isInteger(err.status)) return err.status >= 500 || err.status === 408;
+  return true;
+}
+
+async function readSongRating(client, catalogId) {
+  const params = new URLSearchParams({ ids: catalogId });
+  const page = await client.get(`${songRatingsPath}?${params}`);
+  const match = (page?.data ?? []).find((item) => item.id === catalogId);
+  return match?.attributes?.value ?? 0;
+}
+
+async function writeRatingWithReadback(client, catalogId, expected, write) {
+  try {
+    await write();
+  } catch (err) {
+    if (!isUncertainWriteError(err)) {
+      diagEvent("favorites", "rating_fail", { id: catalogId, target: expected, status: err?.status || 0, code: err?.code || "error" });
+      throw err;
+    }
+    let current;
+    try {
+      current = await readSongRating(client, catalogId);
+    } catch {
+      diagEvent("favorites", "rating_readback_fail", { id: catalogId, target: expected });
+      throw err;
+    }
+    if (current !== expected) {
+      diagEvent("favorites", "rating_unconfirmed", { id: catalogId, target: expected, actual: current });
+      throw err;
+    }
+    diagEvent("favorites", "rating_readback_ok", { id: catalogId, target: expected });
+  }
+}
+
+function queueRating(catalogId, operation) {
+  const client = personalClient();
+  const deadline = Date.now() + ratingQueueTimeoutMs;
+  const previous = ratingEdits.get(catalogId);
+  const job = (async () => {
+    if (previous) await previous;
+    client.check();
+    if (Date.now() >= deadline) {
+      diagEvent("favorites", "rating_queue_timeout", { id: catalogId });
+      throw error("failed", "The Apple Music rating request timed out.");
+    }
+    return operation(client);
+  })();
+  ratingEdits.set(catalogId, job);
+  const done = () => { if (ratingEdits.get(catalogId) === job) ratingEdits.delete(catalogId); };
+  void job.then(done, done);
+  return job;
+}
+
 export async function like({ id, on }) {
   const catalogId = songId(id);
   if (!catalogId || typeof on !== "boolean") {
     throw error("unsupported", "Only Apple Music catalog songs can be favorited.");
   }
 
-  const client = personalClient();
-  const path = `${songRatingsPath}/${catalogId}`;
-  if (on) {
-    await client.put(path, { type: "rating", attributes: { value: 1 } });
-    // Adding the song to the library and native Favorites playlist is best effort once the rating is saved.
-    await Promise.allSettled([
-      addToLibrary(client, "songs", catalogId),
-      client.post(`/v1/me/favorites?${new URLSearchParams({ "ids[songs]": catalogId })}`),
-    ]);
-    invalidateLibrary("tracks");
-  } else {
-    await client.delete(path);
-  }
-  pages.clear();
-  if (on) favoriteLookup = undefined;
-  host.cache?.invalidate?.("browse/favorites");
+  return queueRating(catalogId, async (client) => {
+    const path = `${songRatingsPath}/${catalogId}`;
+    if (on) {
+      await writeRatingWithReadback(client, catalogId, 1, () =>
+        client.put(path, { type: "rating", attributes: { value: 1 } }),
+      );
+      // Adding the song to the library and native Favorites playlist is best effort once the rating is saved.
+      await Promise.allSettled([
+        addToLibrary(client, "songs", catalogId),
+        client.post(`/v1/me/favorites?${new URLSearchParams({ "ids[songs]": catalogId })}`),
+      ]);
+      invalidateLibrary("tracks");
+    } else {
+      await writeRatingWithReadback(client, catalogId, 0, () => client.delete(path));
+    }
+    pages.clear();
+    if (on) favoriteLookup = undefined;
+    host.cache?.invalidate?.("browse/favorites");
+  });
 }
 
 export async function dislike({ id } = {}) {
@@ -142,10 +205,13 @@ export async function dislike({ id } = {}) {
   if (!catalogId) {
     throw error("unsupported", "Only Apple Music catalog songs can be rated.");
   }
-  const client = personalClient();
-  await client.put(`${songRatingsPath}/${catalogId}`, { type: "rating", attributes: { value: -1 } });
-  pages.clear();
-  host.cache?.invalidate?.("browse/favorites");
+  return queueRating(catalogId, async (client) => {
+    await writeRatingWithReadback(client, catalogId, -1, () =>
+      client.put(`${songRatingsPath}/${catalogId}`, { type: "rating", attributes: { value: -1 } }),
+    );
+    pages.clear();
+    host.cache?.invalidate?.("browse/favorites");
+  });
 }
 
 function addToLibrary(client, group, id) {

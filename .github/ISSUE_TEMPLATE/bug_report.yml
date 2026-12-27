@@ -1,0 +1,62 @@
+name: Bug 反馈 / Bug Report
+description: 反馈登录、播放、音质、歌词或其他异常问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量填写下方基本信息，日志为**选填**。
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - macOS (Apple Silicon / M 芯片)
+        - macOS (Intel)
+        - Windows (x64)
+        - Windows (ARM64)
+        - Linux (x64)
+        - 其他 / Other
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: 播放器 / Player
+      options:
+        - YesPlayMusic
+        - Sonara
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 播放器与插件版本 / Versions
+      placeholder: "例如：YesPlayMusic 3.2.0 / 插件 0.2.4（或 Sonara 1.7.3 / 插件 0.2.4）"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / What happened?
+      description: 简述遇到的问题和操作步骤；如方便可直接粘贴报错截图，或插件设置里点击「测试连接」后的结果文字。
+      placeholder: |
+        1. 我做了什么操作...
+        2. 界面出现了什么提示或现象...
+    validations:
+      required: true
+  - type: textarea
+    id: feedback_log
+    attributes:
+      label: 去隐私诊断日志（选填） / Privacy-safe feedback log (Optional)
+      description: |
+        插件会自动生成一份**已去隐私**的统一诊断文件 `feedback-log.txt`（不含账号、令牌、密钥或本机路径），可直接复制内容贴在下方或拖入上传，无需寻找其他日志：
+        - **macOS (YesPlayMusic)**：`~/Library/Application Support/YesPlayMusic/plugin-data/jdxb.apple-music/files/feedback-log.txt`
+        - **macOS (Sonara)**：`~/Library/Application Support/Sonara/plugin-data/jdxb.apple-music/files/feedback-log.txt`
+        - **Windows (YesPlayMusic)**：`%APPDATA%\YesPlayMusic\plugin-data\jdxb.apple-music\files\feedback-log.txt`
+        - **Windows (Sonara)**：`%APPDATA%\Sonara\plugin-data\jdxb.apple-music\files\feedback-log.txt`
+        （如遇无损/登录问题，先点一次设置里的「测试连接」再复制该文件，记录会更完整。）
+      render: text
+    validations:
+      required: false

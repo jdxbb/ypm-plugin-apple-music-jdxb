@@ -18,6 +18,13 @@ trap 'rm -rf "$work"' EXIT
 cp -R "$src" "$work/amdl"
 patch -d "$work/amdl" -p1 < "$patch_file"
 cp "$extra_go" "$work/amdl/internal/api/"
+patch -d "$work/amdl" -p1 < "$root/plugin/patches/amdl-auth-errors.patch"
+cp "$root/plugin/patches/amdl-auth-errors_test.go" "$work/amdl/internal/api/"
+cp "$root/plugin/patches/amdl-cooldown_test.go" "$work/amdl/internal/wrapper/"
+(
+  cd "$work/amdl"
+  GOPROXY="${GOPROXY:-off}" go test -mod=readonly -count=1 -run '^Test(PluginAccountDetails|PluginCooldown|ResolveRequiresOnlinePlaybackAccount)$' ./internal/api ./internal/wrapper ./internal/webplayer
+)
 
 ldflags="-s -w -buildid= -X amdl/internal/buildinfo.Version=v2.7.0 -X amdl/internal/buildinfo.Commit=40515b6 -X amdl/internal/buildinfo.BuildDate=2026-12-21T18:57:48Z"
 

@@ -7,7 +7,7 @@
 **在 YesPlayMusic 里听 Apple Music 无损与 Hi-Res，看双语逐字歌词。**
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/v0.2.3-22C55E?style=flat-square" alt="v0.2.3"></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.4"><img src="https://img.shields.io/badge/v0.2.4-22C55E?style=flat-square" alt="v0.2.4"></a>
   <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
@@ -16,7 +16,7 @@
 <p>
   <strong>简体中文</strong> · <a href="README.en.md">English</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>下载 v0.2.3</strong></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>下载 v0.2.4</strong></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#界面预览">界面预览</a> · <a href="#三步开始听歌">三步上手</a> · <a href="#歌词与-ai-翻译">歌词与 AI</a> · <a href="#常见问题">常见问题</a>
 </p>
@@ -108,16 +108,16 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 如果链接无法识别，改用安装包直链：
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip
 ```
 
-### 2. 打开权限并登录
+### 2. 先打开权限、保存，再登录
 
 > [!IMPORTANT]
-> 进入 **设置 → 插件 → Apple Music（jdxb）→ 插件设置**，打开 **运行本机程序** 并点击 **保存**（默认关闭，不打开无法播放）。
+> **请务必先开权限再点登录**：进入 **设置 → 插件 → Apple Music（jdxb）→ 插件设置**，打开 **运行本机程序** 并点击 **保存**（默认关闭）。如果没开权限就直接点「登录」，插件会自动回退到 Apple Music 网页版登录（仅支持 AAC），开启权限后需要**退出登录再重新登录**才会弹出内置无损登录页。
 
 接着点击左侧栏头像切到 **Apple Music（jdxb）**，点 **登录** 输入 Apple ID（按提示输入两步验证码）即可。
-- 登录成功后，弹窗里会自动显示账号连通和当前音质检测结果（比如 `ALAC 96kHz/24bit ✓`），随后自动关闭。
+- 登录成功后，弹窗里会自动显示账号连通和当前音质检测结果（比如 `ALAC 96kHz/24bit ✓`，自动按你的账号商店区匹配测试曲），随后自动关闭。
 - 如果精简版 Windows 打不开登录窗，插件会自动用系统浏览器打开登录页；登录后若界面还没刷新，再点一次「登录」即可。
 - 如果账号使用通行密钥无法走密码登录，可以在插件设置填入 `music.apple.com` 的 `media-user-token` Cookie 后点「测试连接」作为备用登录（该方式仅支持 AAC，不走在线无损）。
 
@@ -144,7 +144,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jd
 | **Linux（x64）** | 使用 AAC 256kbps | 支持 | 平台译文 + 联网 + 可选 AI |
 
 - **三档音质**：默认为 **高解析度无损（最高 192kHz）**，没有 Hi-Res 音源的歌会自动降到无损或 AAC；想省流量可切 **高质量（AAC）**。
-- **想知道自己账号能不能播无损**：在插件设置点 **测试连接**，会自动用《听见下雨的声音》实测当前档位并给出结果（约 1 秒，不播声音）。
+- **想知道自己账号能不能播无损**：在插件设置点 **测试连接**，会自动按你的账号商店区匹配测试曲实测当前档位并给出结果（约 1 秒，不播声音）。
 
 ---
 
@@ -208,9 +208,9 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jd
 | 遇到什么情况 | 怎么解决 |
 | --- | --- |
 | 能搜索，但点歌播不了 | 检查是否已打开 **运行本机程序** 并点过 **保存**；Windows 用户顺便看一下 Windows Defender 或杀软有没有拦截插件目录里的 `.exe` 文件 |
+| 无损档播不出或变成了 AAC | 先确认是在打开 **运行本机程序** 并点 **保存** 后登录的（若之前走过网页登录，请退出后重新登录），再在插件设置点 **测试连接** 查看原因；如提示设备授权上限（`3058`），请在 Apple 音乐桌面端核对电脑授权数量（最多 5 台电脑）及账户关联设备，必要时取消旧授权后重新授权当前电脑 |
 | 歌词只有原文，看不到译文 | 去 YesPlayMusic 的 **设置 → 通用**，确认 **歌词来源** 选了 **Apple Music（jdxb）**、**显示内容** 选了 **原文＋译文**；Windows/Linux 端在插件设置里不要选「仅本地翻译（macOS 15+）」 |
 | 填了 AI Key，但歌词没走 AI | 说明这首歌在网易云/QQ 等平台已经有现成译文，插件会优先用现成的，帮你省钱；换一首冷门外语歌就能看到 AI 标注 |
-| 无损档播不出或变成了 AAC | 在插件设置点 **测试连接** 一眼看结果；若提示未登录，重新点一次「登录」即可 |
 | Windows 更新或卸载时提示文件被占用 | 切到其他音乐源或重启一下 YesPlayMusic 再操作 |
 
 ---
@@ -220,13 +220,16 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jd
 - 开启多源找词和联网翻译时，插件会向对应的歌词或翻译服务发送歌名或待译文本；如果不想访问第三方，把歌词模式改为「仅官方歌词」并关闭自动翻译即可。
 - 收听记录同步默认开启，可在插件设置中关闭；AI API Key 仅保存在本机配置文件中。
 - 实际使用插件（搜索或听歌）时，每天最多发送一次匿名活跃统计（仅含随机安装编号、插件版本和系统类型），不包含账号、令牌、歌单、歌曲或歌词，也不记录 IP。
+- 插件会在本地数据目录自动维护一份去隐私诊断日志 `files/feedback-log.txt`（仅含版本、系统、非敏感设置与脱敏错误码，不含账号、令牌、密钥或本机路径），仅保存在本机不自动上传，反馈问题时可按需直接附带。
 
 ---
 
 <div align="center">
 
+<p>如果这个插件对你有帮助，欢迎在仓库右上角点一个 <strong>Star</strong> 支持一下，也方便后续查看更新。</p>
+
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>下载 v0.2.3</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>下载 v0.2.4</strong></a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">全部版本</a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">问题反馈</a> ·
   <a href="LICENSE">AGPL-3.0</a> ·

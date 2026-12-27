@@ -7,7 +7,7 @@
 **Listen to Lossless & Hi-Res Apple Music inside YesPlayMusic, with synced bilingual lyrics.**
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.3"><img src="https://img.shields.io/badge/v0.2.3-22C55E?style=flat-square" alt="v0.2.3"></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.4"><img src="https://img.shields.io/badge/v0.2.4-22C55E?style=flat-square" alt="v0.2.4"></a>
   <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
@@ -16,7 +16,7 @@
 <p>
   <a href="README.md">简体中文</a> · <strong>English</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>Download v0.2.3</strong></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>Download v0.2.4</strong></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#screenshots">Screenshots</a> · <a href="#get-started-in-3-steps">Get Started</a> · <a href="#lyrics-and-ai-translation">Lyrics &amp; AI</a> · <a href="#troubleshooting">Troubleshooting</a>
 </p>
@@ -104,16 +104,16 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 If that link is not recognized, paste the direct ZIP link instead:
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip
 ```
 
-### 2. Allow playback and sign in
+### 2. Enable native programs and Save first, then sign in
 
 > [!IMPORTANT]
-> Go to **Settings → Plugins → Apple Music (jdxb) → Plugin Settings**, turn on **Run local programs**, and click **Save** (off by default; playback will not start without it).
+> **Enable the permission before signing in**: go to **Settings → Plugins → Apple Music (jdxb) → Plugin Settings**, turn on **Run native programs**, and click **Save** (off by default). If you click **Sign In** before enabling it, the plugin falls back to Apple Music web sign-in (AAC only); after turning the permission on, **sign out and sign in again** to open the built-in lossless sign-in page.
 
 Then click your sidebar avatar, switch to **Apple Music (jdxb)**, and click **Sign In** with your Apple ID (and two-step code if prompted).
-- Once signed in, the window checks your connection and audio tier (e.g. `ALAC 96kHz/24bit ✓`) and closes automatically.
+- Once signed in, the window checks your connection and audio tier (e.g. `ALAC 96kHz/24bit ✓`, matching a probe track for your account storefront automatically) and closes automatically.
 - If a trimmed Windows install lacks WebView2, sign-in opens in your default browser instead (click **Sign In** once more afterward if the app still shows signed out).
 - If your account uses passkeys and cannot sign in with a password, paste the `media-user-token` cookie from `music.apple.com` into Plugin Settings and click **Test Connection** as a fallback (AAC only).
 
@@ -140,7 +140,7 @@ Play a song in another language and open Now Playing to see bilingual lyrics. To
 | **Linux (x64)** | AAC 256kbps | Supported | Existing + web + optional AI |
 
 - **Three tiers**: defaults to **Hi-Res Lossless (up to 192kHz)** and falls back to Lossless or AAC when a track has no Hi-Res master. Switch to **High Quality (AAC)** anytime to save bandwidth.
-- **Check your quality**: click **Test Connection** in Plugin Settings to verify your account and test your selected audio tier in about a second without playing audio.
+- **Check your quality**: click **Test Connection** in Plugin Settings to verify your account and test your selected audio tier with a storefront-matched probe track in about a second without playing audio.
 
 ---
 
@@ -206,7 +206,7 @@ Based on [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) 
 | Search works, but songs won’t play | Make sure **Run local programs** is enabled and **Saved**; on Windows, check if Defender or antivirus blocked `.exe` files in the plugin folder |
 | Only original lyrics show up | Open YesPlayMusic **Settings → General** and check **Lyrics source = Apple Music (jdxb)** and **Display content = Original + translation**; on Windows/Linux, do not choose **Local only (macOS 15+)** |
 | Added an AI key, but AI isn’t used | That song already has an existing community translation, so the plugin saved your tokens; try a song without an existing translation |
-| Lossless is silent or falls back to AAC | Click **Test Connection** in Plugin Settings to see why; if it says signed out, click **Sign In** once |
+| Lossless is silent or falls back to AAC | Make sure you signed in **after** enabling **Run native programs** and clicking **Save** (if you used web sign-in earlier, sign out and sign in again), then click **Test Connection** to see why; if Apple reports a device limit (`3058`), check computer authorizations (up to 5 computers) and associated devices in Apple Music, then re-authorize this computer if needed |
 | Windows says a file is in use while updating/uninstalling | Switch to another music source or restart YesPlayMusic and try again |
 
 ---
@@ -216,13 +216,16 @@ Based on [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) 
 - Lyrics matching and online translation send track names or lyric text to the selected lyrics/translation services; switch lyrics mode to **Official only** and turn off auto-translation if you want to avoid external requests.
 - Listening history sync is on by default and can be turned off in Plugin Settings; AI API keys stay in YesPlayMusic’s local settings file.
 - During active use (search or playback), the plugin sends at most one anonymous daily heartbeat (random install ID, plugin version and OS) for active-device counts — no account, token, playlists, songs, lyrics or IP addresses are collected.
+- The plugin maintains a local privacy-safe diagnostic log at `files/feedback-log.txt` inside its plugin data folder (plugin version, OS, non-sensitive settings, and scrubbed error codes only — no account info, tokens, API keys, or local paths). It stays strictly on your device and is never uploaded automatically.
 
 ---
 
 <div align="center">
 
+<p>If you find this plugin helpful, consider giving it a <strong>Star</strong> to support the project and keep track of updates.</p>
+
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.3/jdxb.apple-music-0.2.3.zip"><strong>Download v0.2.3</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>Download v0.2.4</strong></a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">Releases</a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">Issues</a> ·
   <a href="LICENSE">AGPL-3.0</a> ·

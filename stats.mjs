@@ -1,15 +1,17 @@
 // 匿名使用统计:真实使用插件时按北京时间自然日(00:00 UTC+8)每天最多成功上报一次心跳
-// (仅匿名安装 ID、插件版本、平台)。仅 2xx 成功响应后落盘当日标记，网络异常按 10 分钟
-// 内存退避避免锁死全天；失败静默、不阻塞任何功能，不发送账号、令牌、Cookie、歌曲、歌词或设置。
+// (仅匿名安装 ID、插件版本、平台);同日升级到新版本时允许补报一次以刷新版本分布。
+// 仅 2xx 成功响应后落盘当日标记，网络异常按 10 分钟内存退避避免锁死全天；
+// 失败静默、不阻塞任何功能，不发送账号、令牌、Cookie、歌曲、歌词或设置。
 export const STATS_URL = "https://xfverse.fun/amstats/v1/heartbeat";
-export const STATS_VERSION = "0.2.3";
+export const STATS_VERSION = "0.2.4";
 export const STATS_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const STATS_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const STATS_RETRY_MS = 10 * 60 * 1000;
+export const STATS_TIMEOUT_MS = 10_000;
 const INSTALL_KEY = "statsInstallId";
 const LAST_PING_KEY = "statsLastPing";
 const INSTALL_ID_RE = /^[0-9a-f]{32}$/;
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PING_RECORD_RE = /^(\d{4}-\d{2}-\d{2})(?:\|([0-9A-Za-z._+-]{1,24}))?$/;
 const PLATFORMS = /^(darwin|windows|linux)$/;
 
 let stateHost;
@@ -20,16 +22,26 @@ export function statsDay(now = Date.now()) {
   return new Date(now + STATS_TZ_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+export function statsPingMark(now = Date.now(), version = STATS_VERSION) {
+  return `${statsDay(now)}|${version}`;
+}
+
 export function resetStatsState() {
   stateHost = undefined;
   inflight = false;
   retryAfter = 0;
 }
 
-function recordedDay(raw) {
-  if (typeof raw === "string" && DAY_RE.test(raw)) return raw;
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return statsDay(raw);
-  return "";
+function parsePingRecord(raw) {
+  if (typeof raw === "string") {
+    const match = PING_RECORD_RE.exec(raw);
+    if (match) return { day: match[1], version: match[2] ?? "" };
+    return { day: "", version: "" };
+  }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return { day: statsDay(raw), version: "" };
+  }
+  return { day: "", version: "" };
 }
 
 function makeInstallId() {
@@ -56,7 +68,8 @@ export function noteActive(now = Date.now()) {
         typeof AbortSignal.timeout !== "function") return;
 
     const today = statsDay(now);
-    if (recordedDay(store.get(LAST_PING_KEY)) === today) return;
+    const prev = parsePingRecord(store.get(LAST_PING_KEY));
+    if (prev.day === today && prev.version === STATS_VERSION) return;
 
     if (stateHost !== activeHost) {
       stateHost = activeHost;
@@ -71,6 +84,7 @@ export function noteActive(now = Date.now()) {
       store.set(INSTALL_KEY, id);
     }
 
+    const mark = `${today}|${STATS_VERSION}`;
     inflight = true;
     retryAfter = now + STATS_RETRY_MS;
     let pending;
@@ -79,14 +93,14 @@ export function noteActive(now = Date.now()) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id, v: STATS_VERSION, os: activeHost.platform }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(STATS_TIMEOUT_MS),
       });
     } catch {
       if (stateHost === activeHost) inflight = false;
       return;
     }
 
-    // 即发即忘:吞掉网络错误,仅 2xx 落盘当日标记,并排空响应体避免占用宿主连接
+    // 即发即忘:吞掉网络错误,仅 2xx 落盘当日与版本标记,并排空响应体避免占用宿主连接
     Promise.resolve(pending).then(
       (resp) => {
         if (stateHost === activeHost) inflight = false;
@@ -95,7 +109,7 @@ export function noteActive(now = Date.now()) {
             void resp.text().catch(() => {});
           }
           if (resp?.ok === true && stateHost === activeHost) {
-            store.set(LAST_PING_KEY, today);
+            store.set(LAST_PING_KEY, mark);
             retryAfter = 0;
           }
         } catch {

@@ -1078,3 +1078,231 @@ func TestEnsureAmdlExecutableRestoresUserExecBit(t *testing.T) {
 		t.Fatalf("auto-chmod must not add group/other write bits, got mode=%o", fi.Mode())
 	}
 }
+
+func TestHandleProbeCrossRegionEquivalentsAndFallback(t *testing.T) {
+	var seenIDs []string
+	var mode string
+	mockAmdl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/wrapper/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ready": true, "logged_in": true, "regions": []string{"us"}, "login_supported": true,
+			})
+		case "/api/v1/rpc/player":
+			var req struct {
+				Params struct {
+					SongID string `json:"song_id"`
+					Level  string `json:"level"`
+				} `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			seenIDs = append(seenIDs, req.Params.SongID)
+			switch mode {
+			case "us-eq":
+				if req.Params.SongID == "1888888888" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+						"codec": "alac", "sample_rate": 96000, "bit_depth": 24, "quality": "hires", "requested_quality": "hires",
+					}})
+					return
+				}
+				w.WriteHeader(http.StatusNotAcceptable)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "feature_unavailable", "message": "quality"}})
+			case "fallback-406":
+				if req.Params.SongID == globalFallbackProbeSong1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+						"codec": "alac", "sample_rate": 192000, "bit_depth": 24, "quality": "hires", "requested_quality": "hires",
+					}})
+					return
+				}
+				w.WriteHeader(http.StatusNotAcceptable)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "feature_unavailable", "message": "quality"}})
+			case "stop-403":
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+					"code": "authentication_failed", "message": "account", "details": map[string]any{"cause": "apple_3058"},
+				}})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockAmdl.Close()
+
+	mockAmp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/catalog/us/songs" && r.URL.Query().Get("filter[equivalents]") == defaultProbeSongID {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta": map[string]any{
+					"filters": map[string]any{
+						"equivalents": map[string]any{
+							defaultProbeSongID: []any{map[string]any{"id": "1888888888", "type": "songs"}},
+						},
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockAmp.Close()
+
+	secret := "0123456789abcdef0123456789abcdef"
+
+	// 1) US storefront resolves live equivalent via amp-api without hitting CN-only 944321451.
+	mode = "us-eq"
+	seenIDs = nil
+	s1 := newSidecarServer(sidecarConfig{
+		AmdlBase:       mockAmdl.URL,
+		AmpApiBase:     mockAmp.URL,
+		DeveloperToken: "dev-tok",
+	}, secret)
+	srv1 := httptest.NewServer(s1)
+	defer srv1.Close()
+
+	res, err := http.Post(srv1.URL+"/"+secret+"/apple-music/amdl/probe", "application/json",
+		strings.NewReader(`{"id":"944321451","maxRate":192000,"defaultProbe":true,"loginCheck":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out1 map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out1)
+	res.Body.Close()
+	if out1["code"] != float64(200) || out1["songId"] != "1888888888" || out1["verdict"] != "alac" {
+		t.Fatalf("unexpected us-eq probe output: %+v", out1)
+	}
+	if len(seenIDs) != 1 || seenIDs[0] != "1888888888" {
+		t.Fatalf("expected only equivalent ID queried, got %v", seenIDs)
+	}
+
+	// 2) Without developerToken, starts with overseasProbeSongID then falls back to globalFallbackProbeSong1 on 406.
+	mode = "fallback-406"
+	seenIDs = nil
+	s2 := newSidecarServer(sidecarConfig{AmdlBase: mockAmdl.URL}, secret)
+	srv2 := httptest.NewServer(s2)
+	defer srv2.Close()
+
+	res2, err := http.Post(srv2.URL+"/"+secret+"/apple-music/amdl/probe", "application/json",
+		strings.NewReader(`{"id":"944321451","maxRate":192000,"defaultProbe":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out2 map[string]any
+	_ = json.NewDecoder(res2.Body).Decode(&out2)
+	res2.Body.Close()
+	if out2["code"] != float64(200) || out2["songId"] != globalFallbackProbeSong1 || out2["verdict"] != "alac" {
+		t.Fatalf("unexpected fallback-406 output: %+v", out2)
+	}
+	if len(seenIDs) != 2 || seenIDs[0] != overseasProbeSongID || seenIDs[1] != globalFallbackProbeSong1 {
+		t.Fatalf("expected [1721458367 1702071019], got %v", seenIDs)
+	}
+
+	// 3) HTTP 403 (apple_3058) must stop immediately without cycling fallback tracks.
+	mode = "stop-403"
+	seenIDs = nil
+	res3, err := http.Post(srv2.URL+"/"+secret+"/apple-music/amdl/probe", "application/json",
+		strings.NewReader(`{"id":"944321451","maxRate":192000,"defaultProbe":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out3 map[string]any
+	_ = json.NewDecoder(res3.Body).Decode(&out3)
+	res3.Body.Close()
+	if len(seenIDs) != 1 {
+		t.Fatalf("403 must stop on first candidate, got %v", seenIDs)
+	}
+	if msg, _ := out3["message"].(string); msg != "AMDL_HTTP_403 category=account reason=device_limit_reached apple_code=3058" {
+		t.Fatalf("unexpected 403 diagnostic: %q", msg)
+	}
+
+	// 4) resolveDiagnostic covers 3006, 3062, and amd_clock_rejected without leaking raw text.
+	for _, tc := range []struct {
+		status int
+		msg    string
+		cause  string
+		want   string
+	}{
+		{403, "account", "apple_3006", "AMDL_HTTP_403 category=account reason=store_refusal apple_code=3006"},
+		{403, "account", "apple_3062", "AMDL_HTTP_403 category=account reason=store_refusal apple_code=3062"},
+		{403, "account", "amd_clock_rejected", "AMDL_HTTP_403 category=account reason=amd_clock_rejected"},
+	} {
+		f := &resolveFailure{Code: "authentication_failed", Message: tc.msg}
+		f.Details.Cause = tc.cause
+		got := s2.resolveDiagnostic(context.Background(), mockAmdl.URL, tc.status, f)
+		if got != tc.want {
+			t.Fatalf("resolveDiagnostic(%s) = %q, want %q", tc.cause, got, tc.want)
+		}
+	}
+}
+
+func TestHandleDiagSanitizesSidecarAndAmdlLogs(t *testing.T) {
+	cacheDir := t.TempDir()
+	amdlLogs := filepath.Join(cacheDir, "amdl", "logs")
+	if err := os.MkdirAll(amdlLogs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed sidecar.log with accidental sensitive patterns to verify defense-in-depth scrubbing.
+	sidecarRaw := strings.Join([]string{
+		"[2026-12-27T10:00:00Z] amdlProbe 1721458367 result=alac 120ms level=hires rate=96000 bits=24",
+		"[2026-12-27T10:01:00Z] err /Users/alice/secret/path C:\\Users\\bob\\doc a***@example.com https://cdn.apple.com/a?sig=SUPERSECRET token=MYSECRET",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(cacheDir, "sidecar.log"), []byte(sidecarRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed amdl diagnostics.jsonl with PII + real failure records.
+	jsonl := strings.Join([]string{
+		`{"time":"2026-12-27T10:02:00Z","level":"INFO","message":"db opened","attributes":{"db_path":"/Users/alice/Library/amdl.db","email":"a***@example.com","account_id":"acc-999","peer_ip":"127.0.0.1"}}`,
+		`{"time":"2026-12-27T10:03:00Z","level":"ERROR","message":"player resolve failed","attributes":{"stage":"select","category":"account","status":403,"error":"subPlaybackDispatch device slot limit reached (3058) for /Users/alice/x a***@example.com","account_id":"acc-999"}}`,
+		`{"time":"2026-12-27T10:04:00Z","level":"WARN","message":"account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover","attributes":{"account":"a***@example.com"}}`,
+		`{"time":"2026-12-27T10:05:00Z","level":"ERROR","message":"player resolve failed","attributes":{"stage":"keys","category":"play","status":403,"error":"AMD-Action:subPlaybackDispatch failureType=3062"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(amdlLogs, "diagnostics.jsonl"), []byte(jsonl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	secret := "0123456789abcdef0123456789abcdef"
+	s := newSidecarServer(sidecarConfig{CacheDir: cacheDir}, secret)
+	s.setDetectedStorefront("us")
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	res, err := http.Get(srv.URL + "/" + secret + "/apple-music/diag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	bodyStr := string(rawBody)
+	for _, forbidden := range []string{"alice", "bob", "example.com", "SUPERSECRET", "MYSECRET", "acc-999", "amdl.db", "https://"} {
+		if strings.Contains(bodyStr, forbidden) {
+			t.Fatalf("diag endpoint leaked sensitive token %q: %s", forbidden, bodyStr)
+		}
+	}
+	var out struct {
+		Code               int      `json:"code"`
+		DetectedStorefront string   `json:"detectedStorefront"`
+		Sidecar            []string `json:"sidecar"`
+		Amdl               []string `json:"amdl"`
+	}
+	if err := json.Unmarshal(rawBody, &out); err != nil {
+		t.Fatalf("bad diag JSON: %v", err)
+	}
+	if out.Code != 200 || out.DetectedStorefront != "us" {
+		t.Fatalf("unexpected diag metadata: %+v", out)
+	}
+	if len(out.Sidecar) != 2 {
+		t.Fatalf("expected 2 sidecar lines, got %d: %v", len(out.Sidecar), out.Sidecar)
+	}
+	if len(out.Amdl) != 3 {
+		t.Fatalf("expected 3 allowlisted amdl summary lines (skipping INFO db opened), got %d: %v", len(out.Amdl), out.Amdl)
+	}
+	if !strings.Contains(out.Amdl[0], "resolve_failed stage=select category=account status=403") || !strings.Contains(out.Amdl[0], "3058") {
+		t.Fatalf("unexpected amdl summary[0]: %q", out.Amdl[0])
+	}
+	if !strings.Contains(out.Amdl[1], "account_warning 3058") {
+		t.Fatalf("unexpected amdl summary[1]: %q", out.Amdl[1])
+	}
+	if !strings.Contains(out.Amdl[2], "amd_clock_rejected") || !strings.Contains(out.Amdl[2], "3062") {
+		t.Fatalf("unexpected amdl summary[2]: %q", out.Amdl[2])
+	}
+}

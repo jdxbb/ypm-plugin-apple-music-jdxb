@@ -1,5 +1,9 @@
 # 第三方说明
 
+## AMDL 2.7.0 本地授权诊断补丁
+
+基于 [AMDL 2.7.0](https://github.com/AMDL-Web/apple-music-downloader/tree/v2.7.0)（AGPL-3.0，40515b66），在原有补丁上增加 `plugin/patches/amdl-auth-errors.patch`，由 `scripts/build-amdl.sh` 应用并测试。改动限于播放错误分类、账号暂缓状态识别和本机接口返回的诊断字段。构建清单记录各平台产物和补丁的 SHA-256。
+
 ## Apple Music 图标
 
 `icon.png` 来自 [Apple Music 的 App Store 页面](https://apps.apple.com/us/app/apple-music/id1108187390)对应的 [Apple 图标资源](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/d5/45/38/d5453893-7719-0067-ed45-1de44d0d8eb9/musicValkyrie-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.jpg)，转换为 256×256 PNG 用于标识音乐来源。图标和 Apple Music 商标归 Apple Inc. 所有，图标不在插件的 AGPL 许可范围内。

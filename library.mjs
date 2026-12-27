@@ -3,6 +3,7 @@ import { equivalentSongs, parseCatalogId } from "./catalog.mjs";
 import { hydrateJapaneseTrackMeta, restoreReleaseNames, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { artworkUrl, isCatalogSong, toItem, toTrack, toTracks } from "./models.mjs";
 import { allPages, pageOffset, visiblePages } from "./pagination.mjs";
+import { noteActive } from "./stats.mjs";
 
 export const libraryPath = "/v1/me/library";
 const listing = visiblePages();
@@ -72,6 +73,7 @@ export async function library({ kind = "tracks", offset = 0 } = {}) {
   const group = kind === "tracks" ? "songs" : kind;
   if (!["songs", "albums", "artists", "playlists"].includes(group)) return { more: false };
   const client = personalClient();
+  noteActive();
   const include = { songs: "artists,albums,catalog", albums: "artists,catalog" }[group] ?? "";
   const albumAttrs = new Map();
   const { items, more } = await listing.read({
@@ -161,6 +163,7 @@ export function libraryPlaylists(client) {
 
 export async function playlists() {
   const client = personalClient();
+  noteActive();
   return (await libraryPlaylists(client)).map((item) => toItem(item, client.storefront));
 }
 
@@ -177,6 +180,7 @@ export async function album({ id }) {
 async function collection(group, value) {
   const catalog = parseCatalogId(value, group);
   const client = !catalog || hasSession() ? personalClient() : null;
+  noteActive();
   const storefront = catalog?.storefront ?? client.storefront;
   const id = catalog?.id ?? value;
   const path = catalog ? `/v1/catalog/${storefront}/${group}/${id}` : collectionPath(group, id);
@@ -320,6 +324,7 @@ export async function artist({ id }) {
     if (match) resolved = { id: match.id, storefront };
   }
   if (!resolved) throw error("unavailable", "This Apple Music item is unavailable.");
+  noteActive();
   const { id: catalogId, storefront } = resolved;
   const basePath = `/v1/catalog/${storefront}/artists/${catalogId}?views=top-songs,full-albums,singles,similar-artists`;
   let getView = publicCatalog;

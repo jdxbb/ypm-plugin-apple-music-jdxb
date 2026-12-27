@@ -81,6 +81,7 @@ const files = [
   "lyrics-providers.mjs",
   "mygo-playback.mjs",
   "net-guard.mjs",
+  "diag.mjs",
   "stats.mjs",
   "playback.mjs",
   "alac.mjs",

@@ -11,6 +11,7 @@ import {
 } from "./apple-api.mjs";
 import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { artworkUrl, toItem, toTrack } from "./models.mjs";
+import { diagEvent } from "./diag.mjs";
 
 export { error, publicCatalog } from "./apple-api.mjs";
 
@@ -18,7 +19,7 @@ const sessionKey = "appleMusicAccount";
 const profileKey = "appleMusicProfile";
 const signedOutManualKey = "appleMusicSignedOutManualToken";
 const versionCacheKey = "appleMusicPluginCacheVersion";
-export const pluginCacheVersion = "0.2.3";
+export const pluginCacheVersion = "0.2.4";
 export const ALL_DATA_CACHE_ROOTS = [
   "home",
   "browse",
@@ -300,6 +301,7 @@ export async function account() {
       await client.get(storefrontPath, { signal: AbortSignal.timeout(accountVerifyTimeoutMs) }),
     );
     saveVerifiedSession(session, generation, storefront);
+    diagEvent("account", "verify_ok", { storefront, source: session.source || "unknown" });
     const updated = savedSession();
     if (updated && generation === sessionGeneration) {
       void rememberProfile(updated, generation).catch(() => {});
@@ -325,6 +327,7 @@ export async function account() {
             }),
           );
           saveVerifiedSession(session, generation, storefront);
+          diagEvent("account", "verify_retry_ok", { storefront });
           const updated = savedSession();
           if (updated && generation === sessionGeneration) {
             void rememberProfile(updated, generation).catch(() => {});
@@ -332,11 +335,16 @@ export async function account() {
         } catch (confirmErr) {
           if (generation !== sessionGeneration) return null;
           if (confirmErr?.code === "signIn" && !confirmErr?.nonAppleBody) {
+            diagEvent("account", "session_cleared", { status: confirmErr?.status || 0, catalogOk: "yes" }, { flush: true });
             replaceSession(null);
             return null;
           }
         }
+      } else {
+        diagEvent("account", "verify_deferred", { status: cause?.status || 0, catalogOk: "no" });
       }
+    } else {
+      diagEvent("account", "verify_error", { status: cause?.status || 0, code: cause?.code || "net" });
     }
   }
   return generation === sessionGeneration && savedSession()?.userToken

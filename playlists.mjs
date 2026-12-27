@@ -1,4 +1,5 @@
 import { error, personalClient, onSessionReset } from "./account.mjs";
+import { diagEvent } from "./diag.mjs";
 import { collectionPath, invalidateLibrary, libraryPath } from "./library.mjs";
 import { isCatalogSong, isLibrarySong, isSongResource, toItem, toTrack } from "./models.mjs";
 import { allPages } from "./pagination.mjs";
@@ -93,11 +94,20 @@ export function removeFromPlaylist({ id, trackIds }) {
     }
     if (matched.size !== wanted.size) throw error("failed", "The Apple Music playlist changed. Refresh and try again.");
 
+    let removed = 0;
     try {
       for (const song of ids) {
         const query = new URLSearchParams({ "ids[library-songs]": song, mode: "all" });
         await client.delete(`${trackPath}?${query}`);
+        removed++;
       }
+    } catch (err) {
+      if (removed > 0 && err?.code !== "signIn") {
+        diagEvent("playlists", "remove_partial_fail", { removed, total: ids.size, status: err?.status || 0 }, { flush: true });
+        throw error("failed", "Some changes succeeded, but the remaining tracks could not be removed. Refresh and try again.");
+      }
+      diagEvent("playlists", "remove_fail", { status: err?.status || 0, code: err?.code || "error" });
+      throw err;
     } finally {
       // A later deletion can fail after earlier requests succeeded.
       invalidateLibrary("playlists", id);

@@ -1,5 +1,7 @@
 import { drainResponse } from "./net-guard.mjs";
 
+import { diagEvent, sanitizeApiRoute } from "./diag.mjs";
+
 export const webOrigin = "https://music.apple.com";
 const apiOrigin = "https://amp-api.music.apple.com";
 export const userAgent =
@@ -104,11 +106,13 @@ async function refreshDeveloperToken(rejected = "") {
     }
     if (!token) {
       if (rejected) developerTokenRefreshFailAt = Date.now();
+      diagEvent("api", "dev_token_fail", { refreshed: rejected ? "yes" : "no" });
       throw error("failed", "Could not read the Apple Music web player token.");
     }
     developerTokenRefreshFailAt = 0;
     developerTokenValue = token;
     host.storage.set(developerTokenKey, token);
+    diagEvent("api", "dev_token_ok", { refreshed: rejected ? "yes" : "no" });
     return token;
   })();
   try {
@@ -211,6 +215,13 @@ async function appleRequest(url, token, userToken, options = {}) {
   });
   if (response.status === 401 || response.status === 403) {
     const meta = await inspectAuthRejection(response);
+    diagEvent("api", "http_auth_error", {
+      method,
+      route: sanitizeApiRoute(url),
+      status: response.status,
+      appleCode: meta.appleErrorCode || "",
+      nonAppleBody: meta.nonAppleBody ? "yes" : "no",
+    });
     if (response.status === 403 && meta.nonAppleBody) {
       const message = `${host.t("Apple Music request failed.")} (HTTP 403)`;
       throw Object.assign(new Error(message), { status: 403, ...meta });
@@ -226,6 +237,7 @@ async function appleRequest(url, token, userToken, options = {}) {
   }
   if (!response.ok) {
     drainResponse(response);
+    diagEvent("api", "http_error", { method, route: sanitizeApiRoute(url), status: response.status });
     const message = `${host.t("Apple Music request failed.")} (HTTP ${response.status})`;
     throw Object.assign(new Error(message), { status: response.status });
   }

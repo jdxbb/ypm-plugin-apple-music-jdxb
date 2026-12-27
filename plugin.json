@@ -1,7 +1,7 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "author": "jdxb",
   "repository": "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
   "icon": "icon.png",
@@ -150,7 +150,7 @@
       "type": "select",
       "label": "Playback quality",
       "default": "hires",
-      "help": "Lossless falls back to AAC when unavailable.",
+      "help": "Enable Run native programs and Save before signing in for lossless. Falls back to AAC when unavailable.",
       "options": [
         {
           "value": "aac",

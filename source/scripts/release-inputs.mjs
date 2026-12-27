@@ -48,6 +48,9 @@ const inputs = [
   "../scripts/build-local.sh",
   "../scripts/build-amdl.sh",
   "patches/amdl-media-user-token.patch",
+  "patches/amdl-auth-errors.patch",
+  "patches/amdl-auth-errors_test.go",
+  "patches/amdl-cooldown_test.go",
   "patches/amdl-media-user-token.go",
   "scripts/release-inputs.mjs",
 ];

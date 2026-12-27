@@ -1,4 +1,4 @@
-import { error, playbackClient, onSessionReset } from "./account.mjs";
+import { accountStorefront, error, playbackClient, onSessionReset } from "./account.mjs";
 import { currentDeveloperToken } from "./apple-api.mjs";
 import { equivalentSongs } from "./catalog.mjs";
 import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
@@ -6,6 +6,7 @@ import { resolveAAC, uploadLink } from "./mygo-playback.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
 import { probeUpload } from "./alac.mjs";
+import { diagEvent, diagState, syncSidecarDiag } from "./diag.mjs";
 import { beginStream, drainResponse } from "./net-guard.mjs";
 import { noteActive } from "./stats.mjs";
 
@@ -281,6 +282,27 @@ function persistPlaybackCache(state) {
   host.storage.set(cacheKey, payload);
 }
 
+/** 刷新单曲音源:驱逐该曲内存与磁盘播放缓存,并作废该曲在途解析结果。 */
+export function refreshSong(id) {
+  if (!playback || !id) return;
+  playback.refreshEpochs ??= new Map();
+  playback.refreshEpochs.set(id, (playback.refreshEpochs.get(id) ?? 0) + 1);
+  for (const key of [...playback.pending.keys()]) {
+    if (key.endsWith("/" + id)) playback.pending.delete(key);
+  }
+  if (playback.songs.delete(id)) {
+    if (playback.persistTimer !== undefined) {
+      clearTimeout(playback.persistTimer);
+      playback.persistTimer = undefined;
+    }
+    try {
+      persistPlaybackCache(playback);
+    } catch {
+      // Keep working even if host.files cannot persist immediately.
+    }
+  }
+}
+
 export function resetPlayback() {
   stopLocal();
   const previous = playback;
@@ -400,7 +422,13 @@ async function startHelper(state, attempt, command, config) {
     ) {
       throw new Error("Invalid playback helper handshake");
     }
-    return `http://127.0.0.1:${hello.port}/${hello.secret}`;
+    const base = `http://127.0.0.1:${hello.port}/${hello.secret}`;
+    attempt.base = base;
+    diagEvent("helper", "started", {
+      mode: isSidecar ? "sidecar" : state.directory ? "local" : "aac",
+      cmd: command,
+    });
+    return base;
   } catch (cause) {
     if (state.helper === attempt) state.helper = undefined;
     if (state.alacHelper === attempt) state.alacHelper = undefined;
@@ -409,11 +437,19 @@ async function startHelper(state, attempt, command, config) {
     attempt.process?.kill();
     checkAccount(state);
     if (/allow/i.test(cause?.message ?? "")) {
+      diagEvent("helper", "start_failed", {
+        mode: isSidecar ? "sidecar" : state.directory ? "local" : "aac",
+        reason: "process_denied",
+      }, { flush: true });
       throw Object.assign(error(
         "setup",
         "Allow Apple Music to start programs in its settings, to play songs",
       ), { diagnostic: "process_denied" });
     }
+    diagEvent("helper", "start_failed", {
+      mode: isSidecar ? "sidecar" : state.directory ? "local" : "aac",
+      reason: "helper_start_failed",
+    }, { flush: true });
     throw Object.assign(error(
       "setup",
       "The Apple Music playback helper could not start. Check the plugin's permission to run programs, executable permission on macOS/Linux, or antivirus/Defender on Windows.",
@@ -591,24 +627,57 @@ export function stopAuthSidecar({ force = false } = {}) {
   killSidecar(helper);
 }
 
-/** B1.5 档位自检的固定测试曲:《听见下雨的声音》(周杰伦,944321451)——
- *  实测有 Hi-Res 96kHz/24bit + 无损 48kHz/24bit + AAC 全档位。 */
+/** 仅在 sidecar 已就绪且宿主支持 host.files 时同步脱敏引擎日志到 feedback-log.txt（不拉起新进程）。 */
+export async function syncCurrentSidecarDiag(base) {
+  const target = base || sharedSidecar?.base || playback?.alacHelper?.base || "";
+  return syncSidecarDiag(target);
+}
+
+/** B1.5 档位自检的基准测试曲:《听见下雨的声音》(国/台区 944321451,海外区等价 1721458367)——
+ *  均含 Hi-Res/无损/AAC 档位;非中/台区优先按账号 storefront 做等价映射并由 sidecar 兜底回退。 */
 export const TIER_TEST_SONG = "944321451";
+export const TIER_TEST_SONG_GLOBAL = "1721458367";
+
+function tr(en, zh) {
+  const out = typeof host?.t === "function" ? host.t(en) : en;
+  if (out && out !== en) return out;
+  return zh && /^zh/i.test(host?.language?.() ?? "") ? zh : en;
+}
 
 /**
  * 档位自检:只调 amdl resolve(不拉分段),返回实际到手参数:
  * { code:200, codec, rate, bits, quality, requested, fallback } 或 { code, message }。
  */
-export async function probeTier(mode, songId = TIER_TEST_SONG, { timeoutMs = 20000 } = {}) {
+export async function probeTier(mode, songId, { timeoutMs = 20000, storefront } = {}) {
   const maxRate = losslessMaxRate(mode);
   const deadline = Date.now() + Math.max(3000, timeoutMs);
+  const defaultProbe = songId === undefined;
+  const sf = String(storefront || accountStorefront() || "").trim().toLowerCase();
+  let targetId = defaultProbe ? TIER_TEST_SONG : String(songId);
+  if (defaultProbe && /^[a-z]{2}$/.test(sf) && sf !== "cn" && sf !== "tw") {
+    const eqBudget = Math.min(3500, Math.max(0, deadline - Date.now() - 4000));
+    if (eqBudget >= 800) {
+      try {
+        const mapped = await raceDeadline(equivalentSongs(sf, [TIER_TEST_SONG]), Date.now() + eqBudget, "timeout");
+        const replacement = mapped?.get(TIER_TEST_SONG)?.id;
+        targetId = replacement || TIER_TEST_SONG_GLOBAL;
+      } catch {
+        targetId = TIER_TEST_SONG_GLOBAL;
+      }
+    } else {
+      targetId = TIER_TEST_SONG_GLOBAL;
+    }
+  }
   const base = await raceDeadline(authBase(), deadline, "timeout");
   const remaining = deadline - Date.now();
   if (remaining <= 500) throw new Error("timeout");
+  const payload = { id: targetId, maxRate };
+  if (defaultProbe) payload.defaultProbe = true;
+  if (/^[a-z]{2}$/.test(sf)) payload.storefront = sf;
   const res = await fetch(`${base}/apple-music/amdl/probe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: songId, maxRate }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(remaining),
   });
   const body = (await res.json().catch(() => null)) ?? { code: 502, message: "bad response" };
@@ -620,6 +689,19 @@ export async function probeTier(mode, songId = TIER_TEST_SONG, { timeoutMs = 200
   const result = body.code !== 200 ? sanitizeLosslessDetail(body.message)
     : !alac ? "non_alac" : matches ? "alac" : "tier_mismatch";
   console.log(`[lossless] stage=settings_probe tier=${mode} result=${result}`);
+  diagEvent("probe", "tier", {
+    tier: mode,
+    sf: sf || "unknown",
+    targetId,
+    songId: body.songId || targetId,
+    code: body.code ?? 0,
+    codec: body.codec || "",
+    rate: body.rate || 0,
+    bits: body.bits || 0,
+    quality: body.quality || "",
+    verdict: result,
+  }, { flush: true });
+  await syncSidecarDiag(base);
   return { ...body, verdict: result };
 }
 
@@ -633,7 +715,8 @@ const diagnosticFields = [
   /^AMDL_RESOLVE_(?:authentication_failed|resolve_failed|feature_unavailable|upstream_error|upstream_rate_limited|invalid_song_id|EMPTY)$/,
   /^AMDL_(?:BAD_INIT_RANGE|BAD_SEG_RANGE|NO_SEGMENTS|NO_MOOF_IN_HEAD|KEY_MISSING|LOGIN_REQUIRED|UNAVAILABLE|TIMEOUT|TRANSPORT|INVALID_RESPONSE)$/,
   /^category=(?:account|quality|unavailable|rateLimited|network|play|unknown)$/,
-  /^reason=(?:needs_login|device_limit_reached|multiple_flags|multiple_accounts|unspecified|no_account_record|status_unavailable)$/,
+  /^(?:apple_code=(?:3058|3006|3046|3062|3076|3077|5113|-1002|-29004)|source=snapshot)$/,
+  /^reason=(?:store_refusal|amd_clock_rejected|session_expired|reauth_required|subscription_inactive|device_cooldown|no_playback_account|needs_login|device_limit_reached|multiple_flags|multiple_accounts|unspecified|no_account_record|status_unavailable)$/,
 ];
 
 // Only emit known fields, never arbitrary exception text or response bodies.
@@ -649,10 +732,78 @@ export function sanitizeLosslessDetail(raw) {
 }
 
 export function playbackNotice(detail) {
-  const zh = /^zh/i.test(host.language?.() ?? "");
-  if (detail.includes("reason=needs_login")) return zh ? "播放会话失效，请退出后重新登录。" : "Playback session expired. Sign out and sign in again.";
-  if (detail.includes("reason=device_limit_reached")) return zh ? "设备授权已达上限。" : "Device authorization limit reached.";
-  if (detail.includes("category=account")) return zh ? "播放授权失败，具体原因未确认。" : "Playback authorization failed. Cause unknown.";
+  const text = String(detail ?? "");
+  const code = /\bapple_code=(3006|3046|3062|3076|3077|5113|-1002|-29004)\b/.exec(text)?.[1];
+  if (code) {
+    if (code === "3006") return tr(
+      "Apple declined playback authorization (3006). Sign in again and check your subscription.",
+      "Apple 拒绝播放授权（3006），请重新登录并核对订阅状态。",
+    );
+    if (code === "3062") return tr(
+      "Apple restricted playback for this account (3062). Check active devices and try again.",
+      "Apple 限制了当前账号的播放请求（3062），请检查其他设备或账号状态后重试。",
+    );
+    if (code === "-29004") return tr(
+      "Invalid device state (-29004).",
+      "设备状态异常（-29004）。",
+    );
+    if (code === "5113") return tr(
+      "Subscription authorization refresh failed (5113). Check your subscription and sign in again.",
+      "订阅授权刷新失败（5113），请核对订阅状态并重新登录。",
+    );
+    return tr(
+      "Track unavailable for this account or region ({code}).",
+      "当前账号或地区暂时无法播放该曲目（{code}）。",
+    ).replace("{code}", code);
+  }
+  if (text.includes("apple_code=3058")) return tr(
+    "Apple device limit (3058). Check computer authorizations and associated devices.",
+    "Apple 返回设备授权限制（3058），请核对电脑授权和关联设备。",
+  );
+  if (text.includes("reason=amd_clock_rejected")) return tr(
+    "Device or clock verification failed. Check system clock sync and try again.",
+    "系统时间或设备校验失败，请检查系统时间同步后重试。",
+  );
+  if (text.includes("reason=device_cooldown")) return tr(
+    "Temporary pause after a device limit. Try again later.",
+    "引擎因近期设备限制暂缓播放，请稍后重试。",
+  );
+  if (text.includes("reason=no_playback_account")) return tr(
+    "No eligible playback account.",
+    "引擎暂时没有可用于播放的账号。",
+  );
+  if (text.includes("reason=subscription_inactive")) return tr(
+    "Check your Apple Music subscription status.",
+    "引擎报告订阅未生效，请核对订阅状态。",
+  );
+  if (/reason=(session_expired|reauth_required)/.test(text)) return tr(
+    "Playback authorization requires a new sign-in.",
+    "播放授权需要重新验证，请重新登录。",
+  );
+  if (text.includes("reason=needs_login")) return tr(
+    "Account status indicates sign-in is needed.",
+    "账号状态提示需要重新登录。",
+  );
+  if (text.includes("reason=device_limit_reached")) return tr(
+    "Recent device limit. Current cause unknown.",
+    "近期有设备授权限制，本次原因未确认。",
+  );
+  if (text.includes("category=account")) return tr(
+    "Playback authorization failed. Cause unknown.",
+    "播放授权失败，具体原因未确认。",
+  );
+  if (text.includes("category=rateLimited") || text.includes("AMDL_HTTP_429")) return tr(
+    "Too many requests to Apple. Try again shortly.",
+    "请求过于频繁，请稍后重试。",
+  );
+  if (text.includes("category=network") || text.includes("AMDL_TIMEOUT") || text.includes("AMDL_TRANSPORT")) return tr(
+    "Could not reach Apple or request timed out. Check your network and try again.",
+    "无法连接 Apple 或请求超时，请检查网络后重试。",
+  );
+  if (text.includes("category=quality") || text.includes("category=unavailable") || text.includes("AMDL_HTTP_406")) return tr(
+    "Selected lossless quality is unavailable for this track in your storefront.",
+    "该曲目在当前账号地区暂不支持所选无损音质或暂不可用。",
+  );
   return "";
 }
 
@@ -720,8 +871,51 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
   }
 }
 
+function isRegionalLosslessFailure(detail) {
+  const text = String(detail ?? "");
+  return text.includes("AMDL_HTTP_406") || /\bapple_code=(?:3046|3076|3077|-1002)\b/.test(text);
+}
+
 async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
-  const registered = await registerSongUrl(state, id, maxRate, budgetMs);
+  const startedAt = Date.now();
+  const deadline = startedAt + Math.max(8000, budgetMs);
+  let equivalentRetry = false;
+  let registered;
+  try {
+    registered = await registerSongUrl(state, id, maxRate, budgetMs);
+  } catch (cause) {
+    checkAccount(state);
+    const remaining = deadline - Date.now();
+    if (
+      !isRegionalLosslessFailure(cause?.detail) ||
+      remaining < 6000 ||
+      !/^[a-z]{2}$/.test(state.account.storefront ?? "")
+    ) {
+      throw cause;
+    }
+    let replacement;
+    try {
+      const mapped = await raceDeadline(
+        equivalentSongs(state.account.storefront, [id]),
+        Date.now() + Math.min(4000, remaining - 3000),
+        "timeout",
+      );
+      replacement = mapped?.get(id);
+    } catch {
+      diagEvent("lossless", "equivalent_lookup_fail", { id, sf: state.account.storefront });
+      throw cause;
+    }
+    checkAccount(state);
+    if (!replacement || replacement.id === id) {
+      diagEvent("lossless", "equivalent_miss", { id, sf: state.account.storefront });
+      throw cause;
+    }
+    const retryBudget = deadline - Date.now();
+    if (retryBudget < 2000) throw cause;
+    equivalentRetry = true;
+    diagEvent("lossless", "equivalent_retry", { id, replacement: replacement.id, sf: state.account.storefront });
+    registered = await registerSongUrl(state, replacement.id, maxRate, retryBudget);
+  }
   if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
   checkAccount(state);
   if (!state.reportedAlac || state.lastNotice) {
@@ -729,6 +923,14 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
     state.reportedAlac = true;
     state.lastNotice = "";
   }
+  diagState({ losslessSkipActive: "no" });
+  diagEvent("stream", "lossless_ok", {
+    id,
+    tier: mode,
+    size: registered.size || 0,
+    eqRetry: equivalentRetry ? "yes" : "no",
+    ms: Date.now() - startedAt,
+  });
   const result = { url: registered.url, type: "m4a", quality: "lossless" };
   // size 供宿主缓存元数据使用(Size 归真;缺失时宿主记录 0)
   if (Number.isSafeInteger(registered.size) && registered.size > 0) result.size = registered.size;
@@ -813,6 +1015,8 @@ export async function amdlSignIn() {
     // 宿主 YesPlayMusic v3.2.0 在 webSignIn 报错时会清空 busy 并递增 gen，
     // 按宿主实例记住缺 WebView2，后续登录跳过 webSignIn 直走浏览器回退。
     webViewUnavailableHost = host;
+    diagState({ webViewFallback: "yes" });
+    diagEvent("auth", "webview_unavailable_fallback", {}, { flush: true });
     host.openURL(loginUrl);
     return { ...status, action: "opened-browser", hostSignInAborted: true };
   }
@@ -892,9 +1096,12 @@ export async function amdlLogout({ timeoutMs = 20000 } = {}) {
       "status_unavailable", "invalid_request"].includes(result?.reason) ? result.reason : "unconfirmed";
     const outcome = confirmed ? (result.skipped ? "already_signed_out" : "ok") : reason;
     console.log(`[lossless] stage=logout result=${outcome}`);
+    diagEvent("auth", "engine_logout", { result: outcome }, { flush: true });
+    await syncSidecarDiag(base);
     return confirmed;
   } catch {
     console.log("[lossless] stage=logout result=unavailable");
+    diagEvent("auth", "engine_logout", { result: "unavailable" }, { flush: true });
     return false;
   } finally {
     stopAuthSidecar({ force: true });
@@ -1008,12 +1215,19 @@ async function playUpload(state, command, id, mode) {
 
 async function play(state, command, id, mode) {
   if (isLibrarySong(id)) return playUpload(state, command, id, mode);
+  const refreshEpoch = state.refreshEpochs?.get(id) ?? 0;
+  const checkFresh = () => {
+    if ((state.refreshEpochs?.get(id) ?? 0) !== refreshEpoch) {
+      throw error("failed", "Source refreshed. Replay the song.");
+    }
+  };
   const result = { type: "m4a", quality: "high", bitRate: 256000 };
   const path = `aac/${id}`;
   let song = state.songs.get(id);
   if (song) {
     try {
       const { url, body } = await register(state, command, path, song);
+      checkFresh();
       return { ...result, url, ...streamGain(body.loudness) };
     } catch (cause) {
       if (!cause?.stale) throw cause;
@@ -1025,8 +1239,10 @@ async function play(state, command, id, mode) {
     resolveCatalogSong(state, id),
     helperAttempt(state, command).ready,
   ]);
+  checkFresh();
   const { url, body } = await register(state, command, path, song);
   checkAccount(state);
+  checkFresh();
   remember(state, id, song);
   return { ...result, url, ...streamGain(body.loudness) };
 }
@@ -1125,7 +1341,10 @@ export async function stream({ id }) {
     lastPolicyDirectory = directory;
     if (directory && isCatalogSong(id)) {
       const found = await matchLocal(directory, id, mode);
-      if (found) return found;
+      if (found) {
+        diagEvent("stream", "local_alac_hit", { id, size: found.size || 0 });
+        return found;
+      }
     }
     const account = playbackClient();
     const command = helperProgram();
@@ -1137,6 +1356,7 @@ export async function stream({ id }) {
     }
     const state = playback;
 
+    let fallbackNotice = "";
     // 在线 ALAC(lossless/hires 两档,失败一律记录原因并回退 AAC)
     if (mode !== "aac" && isCatalogSong(id)) {
       if (!onlineLosslessSupported()) {
@@ -1173,17 +1393,25 @@ export async function stream({ id }) {
             : cause?.code === "setup" ? "helper_start_failed" : "prepare_failed";
           if (cause?.amdlLogin || cause?.amdlUnavailable || cause?.code === "setup") {
             losslessDisable(state, 5 * 60 * 1000, reason);
+            diagState({ losslessSkipActive: reason });
           }
           const detail = cause?.detail ? ` (${cause.detail})` : "";
-          const notice = playbackNotice(detail);
-          if (notice && state.lastNotice !== notice) {
-            state.lastNotice = notice;
-            try { host.ui?.toast?.(notice); } catch {}
-          }
+          fallbackNotice = playbackNotice(detail) || (cause?.amdlLogin
+            ? tr("Lossless sign-in required.", "无损引擎尚未登录。")
+            : reason === "process_denied"
+              ? tr("Local programs are disabled.", "本机程序权限未开启。")
+              : tr("Online lossless unavailable.", "在线无损暂不可用。"));
           console.log(
             `[playback] ${id} online lossless (${mode}) unavailable, falling back to AAC: ` +
             `stage=stream_prepare reason=${reason}${detail}`
           );
+          diagEvent("stream", "lossless_fail", {
+            id,
+            tier: mode,
+            reason,
+            detail: cause?.detail || "",
+          }, { flush: true });
+          void syncCurrentSidecarDiag();
         }
       }
     }
@@ -1197,8 +1425,33 @@ export async function stream({ id }) {
     }
     try {
       const result = await job;
+      checkAccount(state);
       if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
+      if (fallbackNotice && state.lastNotice !== fallbackNotice) {
+        state.lastNotice = fallbackNotice;
+        console.log("[lossless] stage=stream_fallback result=aac_prepared");
+        diagEvent("stream", "aac_fallback_ok", {
+          id: isLibrarySong(id) ? "upload" : id,
+          tier: mode,
+        }, { flush: true });
+        const prefix = tr("Switched to AAC. ", "已切换到 AAC。");
+        try { host.ui?.toast?.(prefix + fallbackNotice); } catch {}
+      } else {
+        diagEvent("stream", isLibrarySong(id) ? "upload_ok" : "aac_ok", {
+          id: isLibrarySong(id) ? "upload" : id,
+          quality: result?.quality || "high",
+          tier: mode,
+        });
+      }
       return result;
+    } catch (aacErr) {
+      diagEvent("stream", isLibrarySong(id) ? "upload_fail" : "aac_fail", {
+        id: isLibrarySong(id) ? "upload" : id,
+        tier: mode,
+        code: aacErr?.code || "error",
+        status: aacErr?.status || 0,
+      }, { flush: true });
+      throw aacErr;
     } finally {
       checkAccount(state);
     }

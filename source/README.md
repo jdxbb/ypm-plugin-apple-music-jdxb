@@ -6,6 +6,12 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.2.4 跨区自检与重试、扩展授权错误直传及统一去隐私日志 / Cross-region probe, expanded auth diagnostics & privacy-safe feedback log
+
+本版在 `source/patches/` 新增 `amdl-auth-errors.patch`、`amdl-auth-errors_test.go` 与 `amdl-cooldown_test.go`，由 `source/scripts/build-amdl.sh` 在上游 amdl v2.7.0（commit `40515b6`）上叠加补丁离线编译双平台引擎（直传 `3058`/`3006`/`3062`/`3046`/`3076`/`3077`/`5113`/`-1002`/`-29004`、`amd_clock_rejected` 及单账号本地冷却分类）；同步更新统一纯 Go 助手源码（`source/helper/amhelper/`，新增跨区等价自检、`/apple-music/diag` 白名单脱敏聚合与登录页 17 语言诊断）及插件模块（含新增 `diag.mjs`）。各平台产物和全部输入文件的 SHA-256 见 [0.2.4 构建摘要](jdxb.apple-music-0.2.4.zip.build.json)。
+
+In 0.2.4, `source/patches/amdl-auth-errors.patch` (plus tests) is applied alongside `amdl-media-user-token.patch` via `source/scripts/build-amdl.sh` to classify Store refusal codes and local device cooldown; `source/helper/amhelper/` adds storefront-aware quality probing and the allowlisted `/apple-music/diag` endpoint paired with `diag.mjs` (`files/feedback-log.txt`). See [0.2.4 Build manifest](jdxb.apple-music-0.2.4.zip.build.json).
+
 ## 0.2.3 登录和在线无损诊断
 
 本版更新了插件的登录及播放模块，以及统一助手的登录页和状态检查。对应源码在 `source/helper/amhelper/`，构建方式沿用 0.2.1。各平台产物和输入文件的 SHA-256 见 [0.2.3 构建摘要](jdxb.apple-music-0.2.3.zip.build.json)。

@@ -23,6 +23,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,14 +108,15 @@ type sidecarServer struct {
 	amdlClient   *http.Client // Loopback-only client for local amdl backend (Proxy: nil)
 	extClient    *http.Client // External client for amp-api & Apple CDN (ProxyFromEnvironment + HTTP/2)
 
-	logMu      sync.Mutex
-	planMu     sync.Mutex
-	planEpoch  uint64
-	loginProbe string // guarded by planMu, scoped to login epoch
-	planCtx    context.Context
-	planCancel context.CancelFunc
-	plans      map[string]*amdlPlan
-	inflight   map[string]*planCall
+	logMu              sync.Mutex
+	planMu             sync.Mutex
+	planEpoch          uint64
+	loginProbe         string // guarded by planMu, scoped to login epoch
+	detectedStorefront string // guarded by planMu, scoped to login epoch
+	planCtx            context.Context
+	planCancel         context.CancelFunc
+	plans              map[string]*amdlPlan
+	inflight           map[string]*planCall
 }
 
 func newSidecarServer(cfg sidecarConfig, secret string) *sidecarServer {
@@ -232,6 +235,7 @@ func (s *sidecarServer) clearPlans() {
 	s.planMu.Lock()
 	s.planEpoch++
 	s.loginProbe = ""
+	s.detectedStorefront = ""
 	clear(s.plans)
 	clear(s.inflight)
 	oldCancel := s.planCancel
@@ -240,6 +244,28 @@ func (s *sidecarServer) clearPlans() {
 	if oldCancel != nil {
 		oldCancel()
 	}
+}
+
+func validStorefrontCode(raw string) string {
+	sf := strings.ToLower(strings.TrimSpace(raw))
+	if len(sf) == 2 && sf[0] >= 'a' && sf[0] <= 'z' && sf[1] >= 'a' && sf[1] <= 'z' {
+		return sf
+	}
+	return ""
+}
+
+func (s *sidecarServer) setDetectedStorefront(sf string) {
+	if clean := validStorefrontCode(sf); clean != "" {
+		s.planMu.Lock()
+		s.detectedStorefront = clean
+		s.planMu.Unlock()
+	}
+}
+
+func (s *sidecarServer) getDetectedStorefront() string {
+	s.planMu.Lock()
+	defer s.planMu.Unlock()
+	return s.detectedStorefront
 }
 
 func (s *sidecarServer) perfLog(line string) {
@@ -282,7 +308,7 @@ func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pathname = strings.TrimPrefix(pathname, s.secretPrefix)
 	}
 
-	if strings.HasPrefix(pathname, "/apple-music") {
+	if strings.HasPrefix(pathname, "/apple-music") && pathname != "/apple-music/diag" {
 		safePath := sanitizeLogField(pathname)
 		rng := sanitizeLogField(r.Header.Get("Range"))
 		if len(rng) > 40 {
@@ -417,6 +443,9 @@ func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case pathname == "/apple-music/stream-amdl" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.handleStream(w, r)
+
+	case pathname == "/apple-music/diag" && r.Method == http.MethodGet:
+		s.handleDiag(w, r)
 
 	default:
 		sidecarSendJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -630,11 +659,12 @@ func (s *sidecarServer) handleAccount(w http.ResponseWriter, r *http.Request) {
 			sf = sfBody.Data[0].ID
 		}
 		// Mirror account.mjs readStorefront. A 2xx alone cannot verify a session.
-		if decodeErr != nil || len(sf) != 2 || sf[0] < 'a' || sf[0] > 'z' || sf[1] < 'a' || sf[1] > 'z' {
+		if decodeErr != nil || validStorefrontCode(sf) == "" {
 			s.perfLog("amdlAccount fail AMDL_INVALID_STOREFRONT")
 			sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": "AMDL_INVALID_STOREFRONT"})
 			return
 		}
+		s.setDetectedStorefront(sf)
 		s.perfLog(fmt.Sprintf("amdlAccount ok %dms", time.Since(t0).Milliseconds()))
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "storefront": sf})
 		return
@@ -765,6 +795,9 @@ func (s *sidecarServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 // Only allow enumerated diagnostic fields across the host boundary.
 // A wrapper login record alone says nothing about playback authorization.
 type resolveFailure struct {
+	Details struct {
+		Cause string `json:"cause"`
+	} `json:"details"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -833,13 +866,181 @@ func (s *sidecarServer) accountHint(ctx context.Context, base string) string {
 	}
 }
 
+const (
+	defaultProbeSongID       = "944321451"  // CN/TW 《听见下雨的声音》
+	overseasProbeSongID      = "1721458367" // Overseas equivalent (ISRC TWK971401112)
+	globalFallbackProbeSong1 = "1702071019" // Global Hi-Res fallback 1
+	globalFallbackProbeSong2 = "300855110"  // Global Hi-Res fallback 2
+)
+
+func isDigitsOnly(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *sidecarServer) lookupEquivalentProbeSong(ctx context.Context, storefront, songID string) string {
+	sf := validStorefrontCode(storefront)
+	cfg := s.getConfig()
+	if sf == "" || cfg.DeveloperToken == "" || !isDigitsOnly(songID) {
+		return ""
+	}
+	ampBase := strings.TrimRight(cfg.AmpApiBase, "/")
+	if ampBase == "" {
+		ampBase = "https://amp-api.music.apple.com"
+	}
+	eqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	reqURL := fmt.Sprintf("%s/v1/catalog/%s/songs?filter%%5Bequivalents%%5D=%s", ampBase, sf, url.QueryEscape(songID))
+	req, err := http.NewRequestWithContext(eqCtx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.DeveloperToken)
+	req.Header.Set("Origin", "https://music.apple.com")
+	req.Header.Set("Referer", "https://music.apple.com/")
+	req.Header.Set("User-Agent", sidecarAppleUA)
+	req.Header.Set("Accept", "application/json")
+	res, err := s.extClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
+		return ""
+	}
+	var payload struct {
+		Meta struct {
+			Filters struct {
+				Equivalents map[string][]struct {
+					ID   string `json:"id"`
+					Type string `json:"type"`
+				} `json:"equivalents"`
+			} `json:"filters"`
+		} `json:"meta"`
+		Data []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<19)).Decode(&payload); err != nil {
+		return ""
+	}
+	for _, entry := range payload.Meta.Filters.Equivalents[songID] {
+		if (entry.Type == "" || entry.Type == "songs") && isDigitsOnly(entry.ID) {
+			return entry.ID
+		}
+	}
+	for _, entry := range payload.Data {
+		if (entry.Type == "" || entry.Type == "songs") && isDigitsOnly(entry.ID) {
+			return entry.ID
+		}
+	}
+	return ""
+}
+
+func (s *sidecarServer) probeCandidates(ctx context.Context, requestedID, storefront string, regions []string, defaultProbe bool) []string {
+	if !defaultProbe && requestedID != defaultProbeSongID {
+		return []string{requestedID}
+	}
+	sf := validStorefrontCode(storefront)
+	if sf == "" && len(regions) == 1 {
+		sf = validStorefrontCode(regions[0])
+	}
+	if sf == "" {
+		sf = s.getDetectedStorefront()
+	}
+	var out []string
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		for _, existing := range out {
+			if existing == id {
+				return
+			}
+		}
+		out = append(out, id)
+	}
+	if requestedID != defaultProbeSongID {
+		add(requestedID)
+		add(overseasProbeSongID)
+		add(globalFallbackProbeSong1)
+		add(globalFallbackProbeSong2)
+		return out
+	}
+	if sf == "" || sf == "cn" || sf == "tw" {
+		add(defaultProbeSongID)
+		add(overseasProbeSongID)
+		add(globalFallbackProbeSong1)
+		add(globalFallbackProbeSong2)
+		return out
+	}
+	if eq := s.lookupEquivalentProbeSong(ctx, sf, defaultProbeSongID); eq != "" {
+		add(eq)
+	}
+	add(overseasProbeSongID)
+	add(globalFallbackProbeSong1)
+	add(globalFallbackProbeSong2)
+	return out
+}
+
+func isRegionalProbeMiss(status int, failure *resolveFailure) bool {
+	if status == http.StatusNotAcceptable {
+		return true
+	}
+	if failure == nil {
+		return false
+	}
+	switch failure.Details.Cause {
+	case "apple_3046", "apple_3076", "apple_3077", "apple_-1002":
+		return true
+	}
+	return false
+}
+
 func (s *sidecarServer) resolveDiagnostic(ctx context.Context, base string, status int, failure *resolveFailure) string {
 	prefix := fmt.Sprintf("AMDL_HTTP_%d", status)
 	if failure == nil {
 		return prefix + " category=unknown"
 	}
+	switch failure.Details.Cause {
+	case "apple_3006", "apple_3046", "apple_3062", "apple_3076", "apple_3077", "apple_5113", "apple_-1002", "apple_-29004":
+		category := failure.Message
+		switch category {
+		case "account", "quality", "unavailable", "play":
+		default:
+			category = "unknown"
+		}
+		return prefix + " category=" + category + " reason=store_refusal apple_code=" + strings.TrimPrefix(failure.Details.Cause, "apple_")
+	case "amd_clock_rejected":
+		category := failure.Message
+		switch category {
+		case "account", "quality", "unavailable", "play":
+		default:
+			category = "unknown"
+		}
+		return prefix + " category=" + category + " reason=amd_clock_rejected"
+	}
 	if failure.Code == "authentication_failed" && failure.Message == "account" {
-		return prefix + " category=account reason=" + s.accountHint(ctx, base)
+		// A later account snapshot cannot identify the cause of this request.
+		account := prefix + " category=account reason="
+		if status == http.StatusForbidden {
+			switch failure.Details.Cause {
+			case "apple_3058":
+				return account + "device_limit_reached apple_code=3058"
+			case "session_expired", "subscription_inactive", "reauth_required", "device_cooldown", "no_playback_account":
+				return account + failure.Details.Cause
+			}
+		}
+		return account + s.accountHint(ctx, base) + " source=snapshot"
 	}
 	switch failure.Message {
 	case "network", "quality", "unavailable", "rateLimited", "play":
@@ -854,9 +1055,11 @@ func (s *sidecarServer) resolveDiagnostic(ctx context.Context, base string, stat
 
 func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 	var params struct {
-		LoginCheck bool   `json:"loginCheck"`
-		ID         string `json:"id"`
-		MaxRate    int    `json:"maxRate"`
+		LoginCheck   bool   `json:"loginCheck"`
+		DefaultProbe bool   `json:"defaultProbe"`
+		ID           string `json:"id"`
+		MaxRate      int    `json:"maxRate"`
+		Storefront   string `json:"storefront"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&params); err != nil {
 		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 400, "message": "invalid JSON body"})
@@ -896,83 +1099,101 @@ func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if params.MaxRate >= 192000 {
 		level = "hires"
 	}
-	rpcBody, _ := json.Marshal(map[string]any{
-		"method": "resolve",
-		"params": map[string]string{"song_id": params.ID, "level": level},
-	})
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/api/v1/rpc/player", strings.NewReader(string(rpcBody)))
-	req.Header.Set("Content-Type", "application/json")
-	res, err := s.amdlClient.Do(req)
-	if err != nil {
-		safeErr := "AMDL_TRANSPORT"
-		if errors.Is(err, context.DeadlineExceeded) {
-			safeErr = "AMDL_TIMEOUT"
+
+	probeCtx, probeCancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer probeCancel()
+	candidates := s.probeCandidates(probeCtx, params.ID, params.Storefront, a.getStatus().Regions, params.DefaultProbe)
+	lastMsg := "AMDL_INVALID_RESPONSE"
+	lastTried := safeID
+
+	for i, candID := range candidates {
+		lastTried = sanitizeLogField(candID)
+		rpcBody, _ := json.Marshal(map[string]any{
+			"method": "resolve",
+			"params": map[string]string{"song_id": candID, "level": level},
+		})
+		reqCtx, reqCancel := context.WithTimeout(probeCtx, 8*time.Second)
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, a.base+"/api/v1/rpc/player", strings.NewReader(string(rpcBody)))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := s.amdlClient.Do(req)
+		if err != nil {
+			reqCancel()
+			safeErr := "AMDL_TRANSPORT"
+			if errors.Is(err, context.DeadlineExceeded) {
+				safeErr = "AMDL_TIMEOUT"
+			}
+			s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", lastTried, time.Since(t0).Milliseconds(), safeErr))
+			report(502, safeErr)
+			return
 		}
-		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), safeErr))
-		report(502, safeErr)
+		var body struct {
+			Error  *resolveFailure `json:"error"`
+			Result *struct {
+				Codec            string `json:"codec"`
+				SampleRate       int    `json:"sample_rate"`
+				BitDepth         int    `json:"bit_depth"`
+				Quality          string `json:"quality"`
+				RequestedQuality string `json:"requested_quality"`
+				FallbackReason   string `json:"fallback_reason"`
+			} `json:"result"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body)
+		res.Body.Close()
+		reqCancel()
+		if res.StatusCode < 200 || res.StatusCode >= 300 || body.Error != nil {
+			lastMsg = s.resolveDiagnostic(probeCtx, a.base, res.StatusCode, body.Error)
+			if i+1 < len(candidates) && isRegionalProbeMiss(res.StatusCode, body.Error) && probeCtx.Err() == nil {
+				continue
+			}
+			s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", lastTried, time.Since(t0).Milliseconds(), lastMsg))
+			report(502, lastMsg)
+			return
+		}
+		codec, quality, requested, fallback := "", "", "", ""
+		rate, bits := 0, 0
+		if body.Result != nil {
+			codec = body.Result.Codec
+			rate = body.Result.SampleRate
+			bits = body.Result.BitDepth
+			quality = body.Result.Quality
+			requested = body.Result.RequestedQuality
+			fallback = body.Result.FallbackReason
+		}
+		if decodeErr != nil || body.Result == nil || codec == "" {
+			report(502, "AMDL_INVALID_RESPONSE")
+			return
+		}
+		verdict := "non_alac"
+		if strings.EqualFold(codec, "alac") {
+			verdict = "tier_mismatch"
+			if quality == level && ((level == "hires" && rate > 48000 && rate <= 192000) || (level == "lossless" && rate > 0 && rate <= 48000)) {
+				verdict = "alac"
+			}
+		}
+		if params.LoginCheck {
+			s.planMu.Lock()
+			if epoch == s.planEpoch {
+				s.loginProbe = verdict
+			}
+			s.planMu.Unlock()
+		}
+		s.perfLog(fmt.Sprintf("amdlProbe %s result=%s %dms level=%s rate=%d bits=%d",
+			lastTried, verdict, time.Since(t0).Milliseconds(), level, rate, bits))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code":      200,
+			"songId":    candID,
+			"codec":     codec,
+			"verdict":   verdict,
+			"rate":      rate,
+			"bits":      bits,
+			"quality":   quality,
+			"requested": requested,
+			"fallback":  fallback,
+		})
 		return
 	}
-	defer res.Body.Close()
-	var body struct {
-		Error  *resolveFailure `json:"error"`
-		Result *struct {
-			Codec            string `json:"codec"`
-			SampleRate       int    `json:"sample_rate"`
-			BitDepth         int    `json:"bit_depth"`
-			Quality          string `json:"quality"`
-			RequestedQuality string `json:"requested_quality"`
-			FallbackReason   string `json:"fallback_reason"`
-		} `json:"result"`
-	}
-	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body)
-	if res.StatusCode < 200 || res.StatusCode >= 300 || body.Error != nil {
-		fullMsg := s.resolveDiagnostic(r.Context(), a.base, res.StatusCode, body.Error)
-		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), fullMsg))
-		report(502, fullMsg)
-		return
-	}
-	codec, quality, requested, fallback := "", "", "", ""
-	rate, bits := 0, 0
-	if body.Result != nil {
-		codec = body.Result.Codec
-		rate = body.Result.SampleRate
-		bits = body.Result.BitDepth
-		quality = body.Result.Quality
-		requested = body.Result.RequestedQuality
-		fallback = body.Result.FallbackReason
-	}
-	if decodeErr != nil || body.Result == nil || codec == "" {
-		report(502, "AMDL_INVALID_RESPONSE")
-		return
-	}
-	verdict := "non_alac"
-	if strings.EqualFold(codec, "alac") {
-		verdict = "tier_mismatch"
-		if quality == level && ((level == "hires" && rate > 48000 && rate <= 192000) || (level == "lossless" && rate > 0 && rate <= 48000)) {
-			verdict = "alac"
-		}
-	}
-	if params.LoginCheck {
-		s.planMu.Lock()
-		if epoch == s.planEpoch {
-			s.loginProbe = verdict
-		}
-		s.planMu.Unlock()
-	}
-	s.perfLog(fmt.Sprintf("amdlProbe %s result=%s %dms level=%s rate=%d bits=%d",
-		safeID, verdict, time.Since(t0).Milliseconds(), level, rate, bits))
-	sidecarSendJSON(w, http.StatusOK, map[string]any{
-		"code":      200,
-		"codec":     codec,
-		"verdict":   verdict,
-		"rate":      rate,
-		"bits":      bits,
-		"quality":   quality,
-		"requested": requested,
-		"fallback":  fallback,
-	})
+	s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", lastTried, time.Since(t0).Milliseconds(), lastMsg))
+	report(502, lastMsg)
 }
 
 func (s *sidecarServer) fetchRange(ctx context.Context, targetURL string, offset, length int64) ([]byte, error) {
@@ -1800,4 +2021,281 @@ func runSidecar(cfg sidecarConfig, eof <-chan struct{}) {
 	// Handshake line (exact same protocol as amhelper / server.js --handshake).
 	fmt.Printf("{\"port\":%d,\"secret\":%q}\n", cfg.Port, secret)
 	<-done
+}
+
+var (
+	diagURLRe      = regexp.MustCompile(`(?i)https?://\S+`)
+	diagEmailRe    = regexp.MustCompile(`[A-Za-z0-9._%+\-*]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	diagJWTRe      = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	diagUnixPathRe = regexp.MustCompile(`/(?:Users|home)/[^\s"'<>]+`)
+	diagWinPathRe  = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\s"'<>]+`)
+	diagSecretRe   = regexp.MustCompile(`(?i)\b(?:bearer|token|secret|password|cookie|authorization|media-user-token)\s*[:=]\s*[^\s,;"]+`)
+	diagCodeNumRe  = regexp.MustCompile(`(?i)\b(?:failureType|errorCode|status|HTTP)["'\s:=]+(-?\d{3,6})\b`)
+	diagRFC3339Re  = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$`)
+)
+
+func scrubDiagLine(line string) string {
+	s := sanitizeLogField(line)
+	s = diagURLRe.ReplaceAllString(s, "<url>")
+	s = diagJWTRe.ReplaceAllString(s, "<jwt>")
+	s = diagEmailRe.ReplaceAllString(s, "<email>")
+	s = diagUnixPathRe.ReplaceAllString(s, "<path>")
+	s = diagWinPathRe.ReplaceAllString(s, "<path>")
+	s = diagSecretRe.ReplaceAllString(s, "<redacted>")
+	if len(s) > 240 {
+		s = s[:240]
+	}
+	return strings.TrimSpace(s)
+}
+
+func readTailLines(path string, maxBytes int64, maxLines int) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= 0 {
+		return nil
+	}
+	start := int64(0)
+	if fi.Size() > maxBytes {
+		start = fi.Size() - maxBytes
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return nil
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	text := string(raw)
+	if start > 0 {
+		if nl := strings.IndexByte(text, '\n'); nl >= 0 {
+			text = text[nl+1:]
+		}
+	}
+	parts := strings.Split(text, "\n")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) > maxLines {
+		out = out[len(out)-maxLines:]
+	}
+	return out
+}
+
+func extractAmdlDiagTags(text string) string {
+	if text == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	seen := map[string]bool{}
+	var tags []string
+	add := func(tag string) {
+		if tag != "" && !seen[tag] {
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	checks := []struct {
+		needle string
+		tag    string
+	}{
+		{"device slot limit reached (3058)", "3058"},
+		{"slotlimitreachedfuseoffline", "SlotLimitReachedFuseOffline"},
+		{"amd-action:subplaybackdispatch", "amd_clock_rejected"},
+		{"store session expired", "session_expired"},
+		{"subscription inactive", "subscription_inactive"},
+		{"subscription keybag", "subscription_refresh"},
+		{"sbsync refresh refused", "subscription_refresh"},
+		{"regional refusal", "region"},
+		{"storefront mismatch", "region"},
+		{"regionally unavailable", "region"},
+		{"context deadline exceeded", "timeout"},
+		{"timed out", "timeout"},
+		{"connection refused", "network"},
+		{"no such host", "network"},
+		{"subplaybackdispatch", "playback_dispatch"},
+		{"/music/fps", "playback_authorization"},
+	}
+	for _, c := range checks {
+		if strings.Contains(lower, c.needle) {
+			add(c.tag)
+		}
+	}
+	allowedCodes := map[string]bool{
+		"3058": true, "3006": true, "3062": true, "3046": true, "3076": true, "3077": true,
+		"5113": true, "5008": true, "-1002": true, "-22947": true, "-29004": true,
+		"401": true, "403": true, "406": true, "429": true, "503": true,
+	}
+	for _, m := range diagCodeNumRe.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 2 && allowedCodes[m[1]] {
+			add(m[1])
+		}
+	}
+	return strings.Join(tags, "+")
+}
+
+// summarizeAmdlDiagnostics projects amdl's local diagnostics.jsonl(.1) into a
+// strictly allowlisted summary containing ONLY timestamps, stage/category enums,
+// HTTP status codes, and known Apple/transport tags. Raw messages, local paths,
+// emails, account IDs, peer IPs, tokens, and URLs are never copied.
+func summarizeAmdlDiagnostics(dataDir string, maxEntries int) []string {
+	if dataDir == "" {
+		return nil
+	}
+	type entry struct {
+		ts   time.Time
+		line string
+	}
+	dedup := make(map[string]time.Time)
+	for _, name := range []string{"diagnostics.jsonl.1", "diagnostics.jsonl"} {
+		lines := readTailLines(filepath.Join(dataDir, "logs", name), 512<<10, 1500)
+		for _, raw := range lines {
+			if len(raw) > 131072 {
+				continue
+			}
+			var rec struct {
+				Time       string         `json:"time"`
+				Level      string         `json:"level"`
+				Message    string         `json:"message"`
+				Attributes map[string]any `json:"attributes"`
+			}
+			if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+				continue
+			}
+			if !diagRFC3339Re.MatchString(rec.Time) {
+				continue
+			}
+			parsedTime, err := time.Parse(time.RFC3339Nano, rec.Time)
+			if err != nil {
+				continue
+			}
+			tsText := parsedTime.UTC().Format(time.RFC3339)
+			var label string
+			switch rec.Message {
+			case "player resolve failed":
+				stage := "unknown"
+				if s, ok := rec.Attributes["stage"].(string); ok && (s == "select" || s == "keys") {
+					stage = s
+				}
+				cat := "unknown"
+				if c, ok := rec.Attributes["category"].(string); ok {
+					switch c {
+					case "account", "play", "quality", "network", "rateLimited", "unavailable":
+						cat = c
+					}
+				}
+				statusStr := "?"
+				if f, ok := rec.Attributes["status"].(float64); ok && f >= 100 && f <= 599 && float64(int(f)) == f {
+					statusStr = strconv.Itoa(int(f))
+				}
+				errStr, _ := rec.Attributes["error"].(string)
+				tags := extractAmdlDiagTags(errStr)
+				if tags == "" {
+					tags = "unknown"
+				}
+				label = fmt.Sprintf("resolve_failed stage=%s category=%s status=%s tags=%s", stage, cat, statusStr, tags)
+			case "account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover":
+				label = "account_warning 3058"
+			case "account needs to log in again: its Apple session expired":
+				label = "account_warning session_expired"
+			default:
+				lvl := strings.ToUpper(strings.TrimSpace(rec.Level))
+				if lvl != "ERROR" && lvl != "WARN" && lvl != "WARNING" {
+					continue
+				}
+				errStr, _ := rec.Attributes["error"].(string)
+				tags := extractAmdlDiagTags(rec.Message + " " + errStr)
+				if tags == "" {
+					continue
+				}
+				label = fmt.Sprintf("engine_%s tags=%s", strings.ToLower(lvl), tags)
+			}
+			key := tsText + " " + label
+			dedup[key] = parsedTime
+		}
+	}
+	if len(dedup) == 0 {
+		return nil
+	}
+	rows := make([]entry, 0, len(dedup))
+	for line, ts := range dedup {
+		rows = append(rows, entry{ts: ts, line: line})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].ts.Equal(rows[j].ts) {
+			return rows[i].line < rows[j].line
+		}
+		return rows[i].ts.Before(rows[j].ts)
+	})
+	if len(rows) > maxEntries {
+		rows = rows[len(rows)-maxEntries:]
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.line
+	}
+	return out
+}
+
+func (s *sidecarServer) handleDiag(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.getConfig()
+	cacheDir := cfg.CacheDir
+	if cacheDir == "" {
+		cacheDir = filepath.Join(os.TempDir(), "amserver")
+	}
+	amdlDataDir := cfg.AmdlDataDir
+	if amdlDataDir == "" {
+		amdlDataDir = filepath.Join(cacheDir, "amdl")
+	}
+
+	rawSidecar := readTailLines(filepath.Join(cacheDir, "sidecar.log"), 128<<10, 200)
+	sidecarLines := make([]string, 0, len(rawSidecar))
+	for _, line := range rawSidecar {
+		if clean := scrubDiagLine(line); clean != "" {
+			sidecarLines = append(sidecarLines, clean)
+		}
+	}
+
+	amdlLines := summarizeAmdlDiagnostics(amdlDataDir, 100)
+
+	amdlState := "idle"
+	var regions []string
+	s.amdl.mu.Lock()
+	inst := s.amdl.inst
+	reason := s.amdl.startFailure
+	s.amdl.mu.Unlock()
+	if inst != nil && inst.alive() {
+		st := inst.getStatus()
+		amdlState = st.State
+		for _, r := range st.Regions {
+			if sf := validStorefrontCode(r); sf != "" {
+				regions = append(regions, sf)
+			}
+		}
+	} else if reason != "" {
+		amdlState = "down"
+	}
+
+	s.planMu.Lock()
+	loginProbe := s.loginProbe
+	detectedSF := s.detectedStorefront
+	s.planMu.Unlock()
+
+	sidecarSendJSON(w, http.StatusOK, map[string]any{
+		"code":               200,
+		"amdlState":          amdlState,
+		"regions":            regions,
+		"loginProbe":         scrubDiagLine(loginProbe),
+		"startupReason":      scrubDiagLine(reason),
+		"detectedStorefront": validStorefrontCode(detectedSF),
+		"sidecar":            sidecarLines,
+		"amdl":               amdlLines,
+	})
 }

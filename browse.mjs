@@ -4,6 +4,7 @@ import { localizeBrowseJapaneseTitles, localizeJapaneseTrackTitles } from "./jp-
 import { fillTrackAlbums } from "./library.mjs";
 import { artworkImages, artworkUrl, toItem, toTracks } from "./models.mjs";
 import { pages } from "./pagination.mjs";
+import { noteActive } from "./stats.mjs";
 
 const stationId = /^[a-z0-9][a-z0-9._-]*$/i;
 const hitsCurator = "1526756058"; // Apple Music Hits
@@ -342,6 +343,7 @@ export async function station({ id, seed = "" } = {}) {
 }
 
 export async function home() {
+  noteActive();
   const storefront = catalogStorefront();
   const client = hasSession() ? personalClient() : null;
   const [charts, recommendations, history, radio, rotation, recentlyAdded] = await Promise.allSettled([
@@ -395,6 +397,7 @@ export async function browse({ page = "" } = {}) {
   const tabs = pages.map(([id, title]) => ({ title: host.t(title), page: id, selected: id === active }));
   const tab = tabs.find((item) => item.selected);
   if (!tab) throw error("unsupported", "This Apple Music page is unavailable.");
+  noteActive();
 
   if (active === "replay") {
     const client = personalClient();

@@ -1,8 +1,13 @@
 // Activity event fields are adapted from MyGo Apple Music (AGPL-3.0-only).
-import { hasSession, listeningClient } from "./account.mjs";
+import { hasSession, listeningClient, onSessionReset } from "./account.mjs";
+import { diagEvent } from "./diag.mjs";
 import { isCatalogSong } from "./models.mjs";
 
 const pluginId = "jdxb.apple-music";
+const maxReported = 500;
+const reported = new Set();
+
+onSessionReset(() => reported.clear());
 
 function eventFields(track, storefront) {
   return {
@@ -45,12 +50,29 @@ export async function scrobble({ track, startedAt, played } = {}) {
       !Number.isFinite(played) || played < Math.min(duration / 2, 240000)) return;
 
   const client = listeningClient();
+  const key = `${client.storefront}:${track.id}:${start}`;
+  if (reported.has(key)) {
+    diagEvent("activity", "scrobble_dedup", { id: track.id });
+    return;
+  }
+  reported.add(key);
+  if (reported.size > maxReported) reported.delete(reported.values().next().value);
+
   const fields = eventFields(track, client.storefront);
   const listened = Math.min(duration, Math.round(played));
   const complete = listened >= duration;
-  await client.send(event(fields, start, 1, { "event-reason-hint-type": 0 }));
-  await client.send(event(fields, Date.now(), 0, {
-    "end-position-in-milliseconds": listened,
-    "end-reason-type": complete ? 7 : 0,
-  }));
+  let sent = false;
+  try {
+    await client.send(event(fields, start, 1, { "event-reason-hint-type": 0 }));
+    sent = true;
+    await client.send(event(fields, Date.now(), 0, {
+      "end-position-in-milliseconds": listened,
+      "end-reason-type": complete ? 7 : 0,
+    }));
+    diagEvent("activity", "scrobble_ok", { id: track.id, complete: complete ? "yes" : "no" });
+  } catch (err) {
+    if (!sent) reported.delete(key);
+    diagEvent("activity", "scrobble_fail", { id: track.id, status: err?.status || 0, code: err?.code || "error" });
+    throw err;
+  }
 }
