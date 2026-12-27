@@ -1,166 +1,239 @@
-# <img src="icon.png" width="38" alt=""> Apple Music（jdxb）for YesPlayMusic
+<div align="center">
 
-**简体中文** · [English](README.en.md)　｜　[下载 0.2.0](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip)
+<img src="icon.png" width="76" height="76" alt="Apple Music (jdxb) 插件图标">
 
-在 YesPlayMusic 里听 Apple Music、浏览自己的资料库，让歌词原文和译文跟着音乐一起滚动。插件会优先使用已有的平台译文。没有合适译文时，你可以选择普通机翻，或让一个 AI 模型先试译。
+# Apple Music for YesPlayMusic
 
-- **听歌**　搜索歌曲、专辑和艺人，浏览推荐、歌单和电台。三档音质：高质量（AAC）、无损（ALAC 最高 24bit/48kHz）、高解析度无损（ALAC 最高 24bit/192kHz，默认）。
-- **界面语言**　跟随软件的界面语言，支持宿主全部 17 种语言。
-- **看歌词**　支持逐行及逐字同步、显示歌词来源、繁简转换和日语原名还原。实际效果取决于歌曲和可用数据。
-- **控制费用**　不用 API Key 也能看平台译文和使用普通机翻。AI 默认关闭，开启模型后默认仍只翻译当前歌曲。
+**在 YesPlayMusic 里听 Apple Music 无损与 Hi-Res，看双语逐字歌词。**
 
-[首次安装](#首次安装) · [显示双语歌词](#显示双语歌词) · [界面语言](#界面语言) · [可选的-ai-翻译](#可选的-ai-翻译) · [DeepSeek 费用](#deepseek-费用估算) · [本地无损](#本地无损) · [在线无损与高解析度](#在线无损与高解析度) · [常见问题](#常见问题)
+<p>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.1"><img src="https://img.shields.io/badge/v0.2.1-22C55E?style=flat-square" alt="v0.2.1"></a>
+  <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
+  <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
+</p>
 
-![中文实机截图，播放页显示原文、译文和 DeepSeek Flash 来源标注](screenshots/zh-lyrics.png)
+<p>
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.1/jdxb.apple-music-0.2.1.zip"><strong>下载 v0.2.1</strong></a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#界面预览">界面预览</a> · <a href="#三步开始听歌">三步上手</a> · <a href="#歌词与-ai-翻译">歌词与 AI</a> · <a href="#常见问题">常见问题</a>
+</p>
 
-## 首次安装
+<img src="screenshots/zh-lyrics.webp" width="100%" alt="YesPlayMusic 播放页：周杰伦《等你下课》，显示 Apple Music 歌词与 DeepSeek Flash 双语译文">
 
-准备好 [YesPlayMusic 桌面版](https://github.com/qier222/YesPlayMusic/blob/main/README.zh-CN.md) 3.2.0 或更高版本。以下步骤按 3.2.0 编写，隔离测试环境为 macOS。播放订阅歌曲需要有相应播放权限的 Apple Music 账号。插件不提供订阅。
+</div>
 
-### 1. 从链接安装
+---
 
-打开 YesPlayMusic 的 **设置 → 插件 → 安装插件 → 从链接安装**。复制下面这行地址，粘贴到安装框并确认。
+## 这个插件能带来什么
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>直接听无损和 Hi-Res</strong><br>
+      支持高质量（AAC）、无损（最高 24bit/48kHz）和高解析度无损（最高 24bit/192kHz，默认）。在 <strong>Mac（Apple Silicon）和 Windows（x64 / ARM64）</strong> 上装好登录就能听，不用折腾任何额外环境。
+    </td>
+    <td width="50%" valign="top">
+      <strong>外语歌自动配双语歌词</strong><br>
+      Apple Music 很多外语歌本身没有中文翻译。插件会先从网易云、QQ 音乐等平台找现成的人工译文；找不到时再自动翻译。<strong>不填任何 API Key 就能免费看双语歌词</strong>，也可以按需开启 AI 模型获得更自然的译文。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>把英文/罗马音日语歌名变回日文</strong><br>
+      在国区或美区 Apple Music，很多日语歌和专辑会被显示成英文或罗马音（比如《你的名字》变成 <code>Your Name.</code>、《あにゅー》变成 <code>Anew</code>）。打开「日语歌名原名还原」后，搜索、艺人页、专辑页和你的个人资料库都能自动恢复原本的日文标题，且不误改欧美专辑。
+    </td>
+    <td width="50%" valign="top">
+      <strong>像原生客户端一样的完整体验</strong><br>
+      首页推荐、个人电台、全曲库搜索、个人资料库、歌单管理、年度回顾（Replay）和个人主页一应俱全；界面文字自动跟随 YesPlayMusic 的 17 种语言，还能给其他音乐源的歌曲找歌词。
+    </td>
+  </tr>
+</table>
+
+---
+
+## 界面预览
+
+以下均为 YesPlayMusic 3.2.0 实机截图（上方主图是播放页的 AI 双语翻译效果）：
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-home.webp" width="100%" alt="首页：个人电台、艺人电台、最近播放与最近添加">
+      <br><sub><strong>个性化首页</strong> — 个人电台、艺人电台、最近播放和最近添加</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-search.webp" width="100%" alt="搜索 RADWIMPS：歌曲和专辑自动恢复为日文原名">
+      <br><sub><strong>搜索与日语原名还原</strong> — 搜 RADWIMPS，歌名和《君の名は。》等专辑直接显示原本的日文</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-netease-lyrics.webp" width="100%" alt="免费多源双语歌词：RADWIMPS《筆舌》自动匹配网易云音乐中文译文">
+      <br><sub><strong>免 Key 免费看双语</strong> — 自动匹配网易云音乐的现成中文译文（RADWIMPS《筆舌》）</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-mixed.webp" width="100%" alt="AI 与机翻配合完成整首翻译：GLM-4 9B 加微软翻译">
+      <br><sub><strong>AI 翻译与机翻互补</strong> — AI 漏翻的行自动用微软翻译补齐，保证整首都有译文</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-replay.webp" width="100%" alt="发现页年度回顾：2026 最常听歌曲与最常听艺人">
+      <br><sub><strong>年度回顾（Replay）</strong> — 查看最常听的歌曲和艺人</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="screenshots/zh-profile.webp" width="100%" alt="个人主页：账号地区、最常听艺人、年度榜单与自建歌单">
+      <br><sub><strong>个人主页</strong> — 账号地区、最常听艺人、年度榜单和自建歌单</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 三步开始听歌
+
+需要 [YesPlayMusic 桌面版](https://github.com/qier222/YesPlayMusic/blob/main/README.zh-CN.md) 3.2.0 或更高版本，以及有订阅权限的 Apple Music 账号。
+
+### 1. 安装插件
+
+打开 YesPlayMusic：**设置 → 插件 → 安装插件 → 从链接安装**，粘贴下方链接：
 
 ```text
 https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
 ```
 
-如果仓库地址无法识别，把下面的安装包直链粘贴到同一个输入框。
+如果链接无法识别，改用安装包直链：
 
 ```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.0/jdxb.apple-music-0.2.0.zip
+https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.1/jdxb.apple-music-0.2.1.zip
 ```
 
-安装完成后，在插件列表找到 **Apple Music（jdxb）**，确认版本为 **0.2.0**。插件的设置弹窗「更新」一栏可以打开**自动更新**（默认关闭；打开后应用启动约 10 秒检查一次，之后每 6 小时检查，有新版本会在后台下载安装）。若从 GitHub 下载，请选带版本号的插件 ZIP。GitHub 自动生成的 `Source code (zip)` 是源码归档。离线安装请将插件 ZIP 解压，选择「从本地文件夹安装」，选中直接包含 `plugin.json` 的文件夹。
-
-### 2. 打开播放权限
+### 2. 打开权限并登录
 
 > [!IMPORTANT]
-> 在 **设置 → 插件 → Apple Music（jdxb）→ 插件设置** 中开启 **运行本机程序**，点击 **保存**。此权限默认关闭。即使已登录，未授权也可能无法播放。
+> 进入 **设置 → 插件 → Apple Music（jdxb）→ 插件设置**，打开 **运行本机程序** 并点击 **保存**（默认关闭，不打开无法播放）。
 
-这项权限允许插件启动随包提供的播放、音频处理和本地翻译助手。请先核对仓库和插件名称，只给信任的插件授权。「播放音质」默认「高解析度无损（最高 192kHz）」，没有 Hi-Res 音源的歌曲会自动回退无损或 AAC；只想用 AAC 可选「高质量（AAC）」——该档不需要解密后端。
+接着点击左侧栏头像切到 **Apple Music（jdxb）**，点 **登录** 输入 Apple ID（按提示输入两步验证码）即可。
+- 登录成功后，弹窗里会自动显示账号连通和当前音质检测结果（比如 `ALAC 96kHz/24bit ✓`），随后自动关闭。
+- 如果精简版 Windows 打不开登录窗，插件会自动用系统浏览器打开登录页；登录后若界面还没刷新，再点一次「登录」即可。
+- 如果账号使用通行密钥无法走密码登录，可以在插件设置填入 `music.apple.com` 的 `media-user-token` Cookie 后点「测试连接」作为备用登录（该方式仅支持 AAC，不走在线无损）。
 
-### 3. 切换音乐源并登录
+### 3. 开启双语歌词
 
-1. 点击侧栏头像，在音乐源菜单选择 **Apple Music（jdxb）**。
-2. 点击 **登录**：会弹出插件自带的**极简登录页**小窗口，输入 Apple ID 和密码（需要时再输入两步验证码）。**一次登录即可同时完成账号会话和在线无损解密**；登录成功后弹窗里直接显示「账号连接」和当前档位的「音质自检」结果（如 `ALAC 96kHz/24bit ✓`），停留片刻后自动关窗，软件界面提示「已登录为 …」。正常使用时「媒体用户令牌」留空。如果只有 music.apple.com 的 `media-user-token` cookie：把它粘贴到插件设置的「媒体用户令牌」，再点「测试连接」（或「保存」）即可登录账号——**此方式仅能登录账号，不能使用在线无损（无损档会自动回退 AAC）**。要用无损，请先**退出登录**，清空「媒体用户令牌」并保存，再点「登录」，用上面的极简登录窗口登录一次（该方式同时完成账号与在线无损解密）。
-3. 搜索一首有权播放的歌曲，例如搜索 `RADWIMPS` 后点一首熟悉的歌。能听到声音、进度条持续前进，就可以设置歌词了。
+**音乐源负责播歌，歌词来源负责找词。** 想用本插件的双语歌词，还要在 YesPlayMusic 的 **设置 → 通用** 改两项：
 
-![中文实机截图，搜索 RADWIMPS 后的歌曲、专辑和艺人结果](screenshots/zh-search.png)
-
-## 显示双语歌词
-
-**音乐源决定在哪里听歌，歌词来源决定由谁找歌词。** 切换音乐源后，还要回到软件的 **设置 → 通用** 完成以下两项。
-
-| 位置 | 选择 | 作用 |
+| 设置项 | 改成什么 | 说明 |
 | --- | --- | --- |
-| 设置 → 通用 → **歌词来源** | **Apple Music（jdxb）** | 用本插件匹配歌词，也可为其他音乐源查词 |
-| 设置 → 通用 → **显示内容** | **原文＋译文** | 同时显示两行。只选「原文」时，即使已有翻译也看不到 |
+| **歌词来源** | **Apple Music（jdxb）** | 切过来后，本插件的歌词和翻译才会生效 |
+| **显示内容** | **原文＋译文** | 同屏显示双语，选「仅原文」会隐藏译文 |
 
-本地翻译使用 Apple 的设备端翻译，仅 macOS 可用，且需允许运行本机程序。Windows 和 Linux 可选择仅联网翻译。系统翻译语言包不可用时，可检查 macOS 的翻译语言设置。
+打开播放页切一首外语歌，就能看到双语歌词了。如果你想让日语歌名和专辑名显示原本的日文，可以在插件设置里把 **日语歌名原名还原** 改成 **日区官方原名**。
 
-**译文语言能选哪些**　可选：自动（跟随软件界面语言）、简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Português、Italiano、Русский、العربية、Tiếng Việt、ไทย、Bahasa Indonesia、Nederlands、Polski、Türkçe，或关闭。
+---
 
-**平台能提供哪些译文语言**　社区歌词平台（网易云、QQ、酷狗、汽水、咪咕）的译文都是中文，可用于中文目标（繁体在需要时自动转换）；酷我、LRCLIB 不提供译文。Apple 官方歌词和 Deezer 是否带译文、带哪种语言，取决于歌曲和地区。**除中文以外的其他译文语言，基本都要靠机器翻译（本地/微软/Google/MyMemory）或 AI 翻译来提供。**
+## 音质与平台说明
 
-接着打开 **设置 → 插件 → Apple Music（jdxb）→ 插件设置**。第一次听外语歌时，建议先这样设置并保存。
+| 你的设备 | 在线无损 / Hi-Res | 本地无损（ALAC） | 歌词翻译 |
+| --- | :---: | :---: | --- |
+| **Mac（Apple Silicon / M 芯片）** | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI |
+| **Windows（x64 / ARM64）** | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + 联网 + 可选 AI |
+| **Mac（Intel）** | 使用 AAC 256kbps | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI |
+| **Linux（x64）** | 使用 AAC 256kbps | 支持 | 平台译文 + 联网 + 可选 AI |
 
-| 插件选项 | 推荐起点 |
-| --- | --- |
-| 歌词匹配模式 | 智能补全 |
-| 译文语言 | 选择想读的语言，例如简体中文 |
-| 无译文时自动翻译 | 本地+联网，或仅联网翻译 |
-| 歌词来源标注 | 首行显示，方便判断哪家提供了歌词和译文 |
-| AI 翻译模型 | 关闭。先确认普通翻译正常工作 |
+- **三档音质**：默认为 **高解析度无损（最高 192kHz）**，没有 Hi-Res 音源的歌会自动降到无损或 AAC；想省流量可切 **高质量（AAC）**。
+- **想知道自己账号能不能播无损**：在插件设置点 **测试连接**，会自动用《听见下雨的声音》实测当前档位并给出结果（约 1 秒，不播声音）。
 
-换一首没播放过的外语歌，打开正在播放页查看歌词。如果原文已是目标语言，可能不会重复显示译文。想看日语原名，可将「日语歌名原名还原」设成「日区官方原名」。匹配依据不足时保留原名。
+---
 
-## 界面语言
+## 歌词与 AI 翻译
 
-插件的界面文字（设置项、提示和登录弹窗）跟随软件的界面语言，支持宿主全部 17 种语言：
+### 歌词是怎么匹配和翻译的？
 
-简体中文 · 繁體中文 · English · 日本語 · 한국어 · Français · Deutsch · Español · Русский · Português · Bahasa Indonesia · Italiano · Türkçe · Tiếng Việt · ไทย · Polski · Nederlands
+1. **先找官方原词**：优先用 Apple Music 自带的逐字/逐行歌词，时间轴最准。
+2. **再借现成译文**：外语歌没有自带译文时，自动去网易云、QQ 音乐、酷狗、汽水、咪咕等平台借一份现成的中文翻译贴上来（繁体用户自动转繁体）。
+3. **实在没有再自动翻译**：遇到冷门新歌或非中文目标语言，才会触发自动翻译——默认免费走微软 / Google / MyMemory（Mac 还可优先用系统自带离线翻译），完全不需要 API Key。
 
-在软件 **设置 → 通用 → 语言** 中切换即可，无需重装插件。
+### 可选：接入 AI 模型获得更自然的译文
 
-## 可选的 AI 翻译
+如果你希望冷门外语歌的翻译更通顺，可以在插件设置里开启 **AI 翻译模型**（三选一，填对应平台的 API Key 即可）：
 
-1. 保持「无译文时自动翻译」为 **本地+联网** 或 **仅联网翻译**。仅官方歌词、仅本地翻译或关闭自动翻译时，不会调用 AI。
-2. 在「AI 翻译模型」里选 **一个** 模型，只填写对应服务的 API Key，然后保存。API Key 由模型服务商提供，与 Apple 登录凭据无关。
-3. 选一首没有平台译文的歌曲，查看歌词首行。已有平台译文时看不到 AI 标注是正常的。
-
-| 模型 | 填写位置 |
-| --- | --- |
-| DeepSeek Flash | DeepSeek API Key |
-| GPT-5.4 mini | OpenAI API Key |
-| GLM-4 9B（GLM-4-9B-0414） | 硅基流动 API Key |
+| 模型 | 填写哪个 Key | 费用特点 |
+| --- | --- | --- |
+| **DeepSeek Flash** | DeepSeek API Key | 极低，100 首约 ¥0.12–0.24 |
+| **GPT-5.4 mini** | OpenAI API Key | 按量付费 |
+| **GLM-4 9B** | 硅基流动 API Key | 提供免费额度 |
 
 > [!TIP]
-> **☑ 关闭 AI 翻译预取** 默认勾选，AI 仅翻译当前歌曲，可节省模型 Token。**原文歌词、平台译文和普通机器翻译仍按原设置正常预取。** 取消勾选后，后续歌曲也可能提前调用 AI，即使跳过也可能计费。
-
-**翻译顺序**　优先采用完整平台译文。平台译文只有一部分时，保留已译行，仅用普通机翻补缺，整首不调用 AI。没有可用平台译文时才尝试选中的 AI。超时或缺行会按设置回退到普通机翻，不自动换另一家 AI。
+> **☑ 关闭 AI 翻译预取** 默认开启——只有在你真正播放这首歌、且各大平台都找不到现成译文时才会调用 AI，不会偷偷给队列里没听的歌花钱。
 
 <details>
-<summary>为什么一首歌会显示两个翻译来源？</summary>
+<summary>查看 DeepSeek 实测费用估算</summary>
 
-AI 只完成部分行时，普通机翻可以接手剩余行。下图展示 GLM 和微软翻译共同完成一首歌。
+按每首触发 2 次请求估算，**100 首实际用到 AI 的歌约 ¥0.12（闲时）或 ¥0.24（高峰），1,000 首约 ¥1.19 或 ¥2.38**。已有现成平台译文的歌不会调用 AI。
 
-![中文实机截图，GLM 与微软翻译共同提供译文](screenshots/zh-mixed.png)
+参考 2026-12-22 [DeepSeek 官方定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)（闲时半价；测试账单样本 386 次请求 / 174,442 Token / ¥0.23，下表单位为人民币，每格为 **闲时 / 高峰**）：
 
-</details>
-
-## DeepSeek 费用估算
-
-**按每首调用两次估算，100 首约 ¥0.12（闲时）或 ¥0.24（高峰），1,000 首约 ¥1.19 或 ¥2.38。** 仅统计实际使用 DeepSeek 的歌曲。
-
-截至 **2026-12-22**，按 [DeepSeek 官方计费规则](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)核对，Flash 闲时单价为高峰的 50%。北京时间周一至周五 09:00–12:00、14:00–18:00 为高峰，中国法定节假日除外。其他时间为闲时。
-
-一次歌词翻译测试的账单样本共 386 次请求、174,442 个 Token、¥0.23。按闲时样本估算，高峰费用约为两倍。下表每格为 **闲时 / 高峰**，请求次数为假设，账单没有记录歌曲数。
-
-| 实际使用 DeepSeek 的歌曲数 | 每首 1 次 | 每首 2 次 | 每首 3 次 |
+| 实际调用 AI 的歌曲数 | 每首 1 次 | 每首 2 次 | 每首 3 次 |
 | ---: | ---: | ---: | ---: |
 | 100 | 0.06 / 0.12 | 0.12 / 0.24 | 0.18 / 0.36 |
 | 500 | 0.30 / 0.60 | 0.60 / 1.19 | 0.89 / 1.79 |
 | 1,000 | 0.60 / 1.19 | 1.19 / 2.38 | 1.79 / 3.58 |
 
-每批最多 26 行去重文本，歌词长度、缓存、预取和价格变化都会影响实际费用。请以服务商账单为准。
+</details>
 
-## 本地无损
+<details>
+<summary>使用自己电脑里的本地无损（ALAC）文件</summary>
 
-已有自己的 ALAC 文件时，把文件按 Apple Music 歌曲 ID 命名，例如 `123456.m4a`。歌曲链接含 `?i=123456` 时，用 `i` 后面的歌曲编号。把所在文件夹填入「本地 ALAC 文件夹」，再将「播放音质」选为「无损」或「高解析度无损」。找不到匹配文件时回退到在线无损或 AAC。改扩展名不会把 AAC 转成无损。
+1. 把本地 `.m4a` 无损文件按 Apple Music 歌曲编号命名（如 `123456.m4a`；配置好目录后，歌曲右键菜单会多出「复制 ALAC 文件名」）。
+2. 把文件夹路径填进插件设置的 **本地 ALAC 文件夹**（在 Windows 直接右键「复制文件地址」粘进去就行，首尾引号会自动去掉）。
+3. 音质保持「无损」或「高解析度无损」，匹配不到本地文件时自动回退在线流。
 
-## 在线无损与高解析度
+</details>
 
-订阅目录歌曲支持在线无损流式播放：插件经增强 HLS 获取 FairPlay 加密的 ALAC 流，由**随插件内置的 amdl 引擎**在进程内解密并输出渐进式 MP4 给播放器直放——**无需安装任何外部程序（不需要 QEMU/虚拟机）**。
+<details>
+<summary>查看支持的 17 种界面语言与 19 种译文语言</summary>
 
-- **三档音质**（设置 → 插件 → Apple Music（jdxb）→ 音质）：
-  - 高质量（AAC）：目录曲目使用 AAC 256kbps，无需解密引擎；
-  - 无损（ALAC 最高 24bit/48kHz）：母带≤48kHz 时按其原生规格播放；
-  - 高解析度无损（ALAC 最高 24bit/192kHz，默认）：Hi-Res 母带按最高可用规格（实测 96kHz/24bit）播放；没有 Hi-Res 音源时自动回退无损或 AAC。
-- **缓存策略**：从高向低切档时，若已有完整的高档缓存则直接播放；从低向高切档自动失效缓存并重新取流。
-- **登录一次即可**：点「登录」会弹出极简登录页小窗口，输入 Apple ID 和两步验证登录一次——账号会话与在线无损解密用同一次登录完成（登录态保存在插件数据目录，以后无需再登录）。登录成功后弹窗会显示「账号连接」和当前档位的「音质自检」结果；退出登录会同时登出解密引擎。
-- **测试连接**：插件设置里的「测试连接」会检查账号连接，并用固定测试曲《听见下雨的声音》实测当前音质档位（只解析不播放，约 1 秒，不弹窗）。
-- **平台状态**：随包内置的 amdl 引擎目前为 **macOS arm64**；其他平台的无损档暂不可用（自动回退 AAC）。
+- **界面语言（随 YesPlayMusic 切换）**：简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español、Русский、Português、Bahasa Indonesia、Italiano、Türkçe、Tiếng Việt、ไทย、Polski、Nederlands。
+- **译文语言**：自动、简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Português、Italiano、Русский、العربية、Tiếng Việt、ไทย、Bahasa Indonesia、Nederlands、Polski、Türkçe（中文以外的目标语言主要靠机器翻译或 AI 提供）。
 
-## 常见问题
-
-| 现象 | 先检查这里 |
-| --- | --- |
-| 可以搜索，无法播放 | 确认已登录正确账号，打开「运行本机程序」并保存，先试「高质量（AAC）」档排除 amdl 引擎问题 |
-| 只有原文 | 核对通用设置的歌词来源和显示内容，再查插件的译文语言和自动翻译模式 |
-| 填了 Key 仍显示普通机翻 | 检查平台是否已有部分译文、模型与 Key 是否对应。快速切歌时可能沿用缓存，换一首新歌试试 |
-| 显示「纯音乐」或「暂无歌词」 | 前者表示识别到器乐版本，后者表示当前检索未找到歌词。跨源匹配未命中时会交回原音乐源 |
-| 无损档无声或自动回退 AAC | 在插件设置点「测试连接」查看账号连接和音质档位自检结果；未登录时点「登录」重新登录一次即可 |
-| 更新插件 | 插件设置弹窗「更新」一栏可检查更新并打开「自动更新」（有新版本时后台下载安装；新版本需要新权限时仍需手动确认）。也可用上方链接重新安装。已安装早期同版本测试包时请重新安装 |
-
-### 隐私与已知限制
-
-智能匹配可能向第三方发送歌曲信息，联网翻译会发送待译歌词。希望减少外部请求时，选「仅官方歌词」并关闭自动翻译。收听记录同步默认开启，可在插件设置中关闭。插件读取当前曲目信息来判断是否允许 AI 翻译。密钥保存在宿主本机设置文件中，密码框只遮挡显示。不要分享设置文件、登录令牌、缓存或含凭据的截图。
-
-插件在真实使用（搜索或播放取流）时，每天最多发送一次匿名心跳：随机生成的安装 ID、插件版本和平台（darwin / windows / linux），只用于统计活跃设备与版本分布。心跳不包含账号、令牌、歌曲、歌词、设置或 API 密钥，服务端不保存 IP。
-
-在线无损与高解析度档（内置 amdl 引擎）目前随包仅支持 macOS arm64；其他平台自动回退 AAC。播放助手可能缓存播放授权信息；amdl 的登录态保存在插件数据目录下的独立数据库中，插件代码不接触密码。编辑有重复曲目的歌单时请先备份。操作超时后先刷新确认，再考虑重试。[反馈问题](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues)时请提供系统、软件与插件版本、复现步骤和已脱敏的错误提示。
+</details>
 
 ---
 
-本项目为独立第三方插件，与 Apple 和 YesPlayMusic 官方无隶属关系。基于 [Seeridia 的插件](https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e) 和 [MyGo Apple Music](https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac)，歌词相关实现使用 [Lyrimuse](https://github.com/Yudaotor/lyrimuse) 和 [OpenCC](https://github.com/BYVoid/OpenCC) 的成果，在线无损解密使用 [amdl](https://github.com/AMDL-Web/apple-music-downloader) 的成果。Apple Music 名称和图标归 Apple 所有。[AGPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [源码与构建材料](source/README.md)
+## 常见问题
+
+| 遇到什么情况 | 怎么解决 |
+| --- | --- |
+| 能搜索，但点歌播不了 | 检查是否已打开 **运行本机程序** 并点过 **保存**；Windows 用户顺便看一下 Windows Defender 或杀软有没有拦截插件目录里的 `.exe` 文件 |
+| 歌词只有原文，看不到译文 | 去 YesPlayMusic 的 **设置 → 通用**，确认 **歌词来源** 选了 **Apple Music（jdxb）**、**显示内容** 选了 **原文＋译文**；Windows/Linux 端在插件设置里不要选「仅本地翻译（macOS 15+）」 |
+| 填了 AI Key，但歌词没走 AI | 说明这首歌在网易云/QQ 等平台已经有现成译文，插件会优先用现成的，帮你省钱；换一首冷门外语歌就能看到 AI 标注 |
+| 无损档播不出或变成了 AAC | 在插件设置点 **测试连接** 一眼看结果；若提示未登录，重新点一次「登录」即可 |
+| Windows 更新或卸载时提示文件被占用 | 切到其他音乐源或重启一下 YesPlayMusic 再操作 |
+
+---
+
+## 隐私说明
+
+- 开启多源找词和联网翻译时，插件会向对应的歌词或翻译服务发送歌名或待译文本；如果不想访问第三方，把歌词模式改为「仅官方歌词」并关闭自动翻译即可。
+- 收听记录同步默认开启，可在插件设置中关闭；AI API Key 仅保存在本机配置文件中。
+- 实际使用插件（搜索或听歌）时，每天最多发送一次匿名活跃统计（仅含随机安装编号、插件版本和系统类型），不包含账号、令牌、歌单、歌曲或歌词，也不记录 IP。
+
+---
+
+<div align="center">
+
+<p>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.1/jdxb.apple-music-0.2.1.zip"><strong>下载 v0.2.1</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">全部版本</a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">问题反馈</a> ·
+  <a href="LICENSE">AGPL-3.0</a> ·
+  <a href="THIRD_PARTY_NOTICES.md">第三方声明</a> ·
+  <a href="source/README.md">源码说明</a>
+</p>
+
+<sub>独立第三方插件，与 Apple 及 YesPlayMusic 官方无关。感谢 <a href="https://github.com/Seeridia/ypm-plugin-apple-music/tree/52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e">Seeridia</a>、<a href="https://github.com/LYJW131/mygo-music-apple-music/tree/b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac">MyGo Apple Music</a>、<a href="https://github.com/Yudaotor/lyrimuse">Lyrimuse</a>、<a href="https://github.com/BYVoid/OpenCC">OpenCC</a> 与 <a href="https://github.com/AMDL-Web/apple-music-downloader">amdl</a> 的开源工作。</sub>
+
+</div>

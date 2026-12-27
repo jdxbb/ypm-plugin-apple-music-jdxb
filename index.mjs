@@ -13,7 +13,25 @@ export { dislike, liked, isLiked, like, saveAlbum, savePlaylist } from "./favori
 export { lookupLyrics, lyrics } from "./lyrics.mjs";
 export { playback } from "./lyrics.mjs";
 export { scrobble } from "./activity.mjs";
-import { amdlLogout, amdlMediaToken, amdlSignIn, probeTier, resolvePolicy, stopAuthSidecar, stream } from "./playback.mjs";
+import {
+  amdlLogout,
+  amdlMediaToken,
+  amdlSignIn,
+  beginAmdlSignIn,
+  beginAuthSidecarUse,
+  clearLosslessSkip,
+  endAuthSidecarUse,
+  isAmdlSignInCurrent,
+  markSidecarRetained,
+  normalizeAlacDirectory,
+  onlineLosslessSupported,
+  probeTier,
+  resolvePolicy,
+  stopAuthSidecar,
+  stream,
+  waitForAmdlReady,
+  withPreservedSidecar,
+} from "./playback.mjs";
 export { stream };
 
 /**
@@ -22,17 +40,18 @@ export { stream };
  * 快速探测当前所选档位实际到手的参数并判定是否匹配。
  */
 export async function testConnection({ settings = {} } = {}) {
-  const ok = await accountConnection({ settings });
+  const deadline = Date.now() + 26000; // 严守宿主 30s CallTimeout，留足余量避免覆盖账号成功结果
+  const ok = await accountConnection({ settings, deadline });
   let suffix = "";
   try {
-    suffix = await tierReport(settings);
+    suffix = await tierReport(settings, deadline);
   } catch {
     // 档位自检失败不影响账号连通性结果
   }
   return ok + suffix;
 }
 
-async function tierReport(settings) {
+async function tierReport(settings, deadline = Date.now() + 22000) {
   const raw = typeof settings.audioPolicy === "string" && settings.audioPolicy !== ""
     ? settings.audioPolicy
     : host.setting("audioPolicy");
@@ -46,8 +65,16 @@ async function tierReport(settings) {
   if (mode === "aac") {
     return head + " — " + host.t("AAC tier does not use the lossless engine.");
   }
+  if (!onlineLosslessSupported()) {
+    return head + " ✗ " + host.t("Online lossless is not supported on this platform; playback uses AAC.");
+  }
+  const remaining = deadline - Date.now();
+  if (remaining < 3000) {
+    return head + " ✗ " + host.t("probe failed:") + " timeout";
+  }
+  beginAuthSidecarUse();
   try {
-    const p = await probeTier(mode);
+    const p = await probeTier(mode, undefined, { timeoutMs: remaining });
     if (p.code === 200) {
       const kbps = p.rate ? `${Math.round(p.rate / 100) / 10}kHz` : "?";
       const got = `${String(p.codec || "").toUpperCase()} ${kbps}/${p.bits || "?"}bit`;
@@ -65,7 +92,13 @@ async function tierReport(settings) {
       return head + " ✗ " + host.t("amdl backend is unavailable.");
     }
     return head + " ✗ " + host.t("probe failed:") + " " + String(p.message || p.code || "");
+  } catch (cause) {
+    if (cause?.code === "setup") {
+      return head + " ✗ " + host.t("amdl backend is unavailable.");
+    }
+    return head + " ✗ " + host.t("probe failed:") + " " + String(cause?.message || cause || "");
   } finally {
+    endAuthSidecarUse();
     stopAuthSidecar();
   }
 }
@@ -73,40 +106,101 @@ async function tierReport(settings) {
 /**
  * 登录(0.1.19 一次登录):amdl 设备登录(极简登录页小弹窗)产出的 media-user-token
  * 直接作为插件账号会话(source:"amdl")——一次登录同时得到账号会话与在线无损解密。
- * 手工 mediaUserToken 设置优先走原路径;amdl 不可用/失败时回退原有网页账号登录。
+ * 手工 mediaUserToken 设置优先走原路径;缺 WebView2 时回退系统浏览器打开 /login 并
+ * 在保持 sidecar 存活的同时轮询等待就绪;amdl 后端不可用时回退原有网页账号登录。
  */
 export async function signIn() {
   const manual = String(host.setting("mediaUserToken") ?? "").trim();
-  if (!manual) {
+  if (!manual && onlineLosslessSupported()) {
+    const epoch = beginAmdlSignIn();
+    let keepSidecar = false;
+    beginAuthSidecarUse();
     try {
-      const result = await amdlSignIn();
+      let result = await amdlSignIn();
+      if (!isAmdlSignInCurrent(epoch)) return null;
       if (result.action === "cancelled") {
         throw error("signIn", "Apple Music sign-in was cancelled.");
       }
+      const hostAborted = Boolean(result.hostSignInAborted);
+      if (result.action === "opened-browser") {
+        const promptText = host.t("Complete Apple Music sign-in in the browser window that just opened.");
+        try {
+          host.signInPrompt?.({ text: promptText });
+        } catch {
+          /* 宿主不支持 signInPrompt 时静默忽略 */
+        }
+        if (hostAborted) {
+          // 宿主 v3.2.0 在 webSignIn 抛错后已清空 busy 并静默忽略 signInPrompt，
+          // 改由不受 busy 限制的 host.ui.toast 向用户展示引导。
+          try {
+            host.ui?.toast?.(promptText);
+          } catch {
+            /* 忽略不支持 ui.toast 的宿主 */
+          }
+        }
+        const waited = await waitForAmdlReady({ epoch });
+        if (waited.amdlState === "ready") {
+          result = { ...waited, action: "signed-in" };
+        } else if (waited.amdlState === "cancelled") {
+          throw error("signIn", "Apple Music sign-in was cancelled.");
+        } else {
+          throw error("signIn", "Apple Music sign-in was not completed in the browser.");
+        }
+      }
       if (result.action === "ready" || result.action === "signed-in") {
+        if (!isAmdlSignInCurrent(epoch)) return null;
         const token = await amdlMediaToken();
-        const account = await signInWithToken(token.token, { source: "amdl" });
-        if (account) return account;
+        if (!isAmdlSignInCurrent(epoch)) return null;
+        const account = await withPreservedSidecar(() =>
+          signInWithToken(token.token, { source: "amdl" }),
+        );
+        if (!isAmdlSignInCurrent(epoch) || !account) {
+          return null;
+        }
+        clearLosslessSkip();
+        if (hostAborted) {
+          // 宿主 v3.2.0 在 webSignIn 报错后已递增 gen，本次 signIn 返回值会被宿主忽略；
+          // 会话与 amdl 登录态均已保存，提示用户再点一次「登录」即可立刻同步界面状态。
+          try {
+            host.ui?.toast?.(
+              host.t("Signed in via browser. Click Sign In again if the app still shows signed out."),
+            );
+          } catch {
+            /* 忽略不支持 ui.toast 的宿主 */
+          }
+        }
+        if (resolvePolicy(host.setting("audioPolicy")) !== "aac") {
+          markSidecarRetained();
+          keepSidecar = true;
+        }
+        return account;
       }
     } catch (cause) {
       if (cause?.code === "signIn") throw cause;
+      if (!isAmdlSignInCurrent(epoch)) return null;
       // amdl 路径不可用 → 回退原有网页账号登录
     } finally {
-      stopAuthSidecar();
+      endAuthSidecarUse();
+      if (!keepSidecar) stopAuthSidecar();
     }
   }
   return accountSignIn();
 }
 
-/** 退出登录:账号登出 + 联动登出 amdl + 停 auth sidecar。 */
+/** 退出登录:先清插件会话(期间暂留单实例 sidecar 供登出联动复用,避免 Windows 双进程争用 amdl.db)→ 登出 amdl → 强停 sidecar。 */
 export async function signOut() {
-  accountSignOut();
+  if (!onlineLosslessSupported()) {
+    accountSignOut();
+    return;
+  }
+  await withPreservedSidecar(() => accountSignOut());
   try {
     await amdlLogout();
   } catch {
     // 忽略:登出联动失败不阻塞插件登出
+  } finally {
+    stopAuthSidecar({ force: true });
   }
-  stopAuthSidecar();
 }
 
 const openAction = "open-apple-music";
@@ -164,8 +258,10 @@ function formatSongDetails(song) {
 
 function localAlacConfigured() {
   if (typeof host.setting !== "function") return false;
-  const mode = host.setting("audioPolicy");
-  return (mode === "prefer" || mode === "strict") && host.setting("alacDirectory").trim() !== "";
+  return (
+    resolvePolicy(host.setting("audioPolicy")) !== "aac" &&
+    normalizeAlacDirectory(host.setting("alacDirectory")) !== ""
+  );
 }
 
 export function trackMenu({ track }) {

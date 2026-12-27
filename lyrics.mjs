@@ -5,6 +5,7 @@
 //   machine translation ported from Yudaotor/lyrimuse (GPL-3.0).
 
 import { roundHadNetworkError } from "./net-guard.mjs";
+import { noteActive } from "./stats.mjs";
 import { cancelOtherSongs, selectAI, translateAI, resetAI } from "./lyrics-ai.mjs";
 import { accountStorefront, hasSession, onSessionReset, personalClient, publicCatalog } from "./account.mjs";
 import { catalogStorefront, equivalentSongs } from "./catalog.mjs";
@@ -97,7 +98,9 @@ async function isCurrentSong(id) {
 }
 
 export function playback({track} = {}) {
-  cancelOtherSongs(track?.source === sourceId ? String(track.id) : "");
+  const own = track?.source === sourceId;
+  cancelOtherSongs(own ? String(track.id) : "");
+  if (own) noteActive();
 }
 
 // Queue eviction as soon as prefetch finishes. Waiting for playback can be too late:

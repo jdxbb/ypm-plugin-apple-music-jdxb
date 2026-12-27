@@ -1,6 +1,6 @@
 import { error, hasSession, personalClient, publicCatalog, onSessionReset } from "./account.mjs";
 import { equivalentSongs, parseCatalogId } from "./catalog.mjs";
-import { restoreReleaseNames, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
+import { hydrateJapaneseTrackMeta, restoreReleaseNames, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { artworkUrl, isCatalogSong, toItem, toTrack, toTracks } from "./models.mjs";
 import { allPages, pageOffset, visiblePages } from "./pagination.mjs";
 
@@ -56,23 +56,48 @@ export async function followedArtists({ offset = 0, limit = 50 } = {}) {
   return { artists: items, more };
 }
 
+function albumReleaseAttrs(resource) {
+  const base = resource?.attributes ?? {};
+  const cat = resource?.relationships?.catalog?.data?.find((entry) => entry?.type === "albums");
+  const catAttrs = cat?.attributes ?? {};
+  const catalogId = cat?.id ?? (resource?.type === "albums" ? resource.id : "");
+  return {
+    ...base,
+    ...catAttrs,
+    ...(catalogId ? { catalogId } : {}),
+  };
+}
+
 export async function library({ kind = "tracks", offset = 0 } = {}) {
   const group = kind === "tracks" ? "songs" : kind;
   if (!["songs", "albums", "artists", "playlists"].includes(group)) return { more: false };
   const client = personalClient();
-  const include = { songs: "artists,albums,catalog", albums: "artists" }[group] ?? "";
+  const include = { songs: "artists,albums,catalog", albums: "artists,catalog" }[group] ?? "";
+  const albumAttrs = new Map();
   const { items, more } = await listing.read({
     offset: pageOffset(offset),
     get: client.get,
     first: `${libraryPath}/${group}?limit=${pageSize}${include ? `&include=${include}` : ""}`,
     map: (entries) => group === "songs" ? toTracks(entries, client.storefront)
-      : entries.filter((item) => item?.type === `library-${group}`).map((item) => toItem(item, client.storefront)),
+      : entries.filter((item) => item?.type === `library-${group}`).map((entry) => {
+        const mapped = toItem(entry, client.storefront);
+        if (group === "albums") albumAttrs.set(mapped.id, albumReleaseAttrs(entry));
+        return mapped;
+      }),
   });
   if (group === "songs") {
     await fillTrackAlbums(client, items);
     await localizeJapaneseTrackTitles(items, client.storefront);
   }
-  if (group === "albums") await fillLibraryAlbumCovers(client, items);
+  if (group === "albums") {
+    await fillLibraryAlbumCovers(client, items, albumAttrs);
+    await restoreReleaseNames(
+      items.map((item) => ({ item, attrs: albumAttrs.get(item.id) ?? {} })),
+      [],
+      client.storefront,
+      { mixedLibrary: true },
+    );
+  }
   return { [kind]: items, more };
 }
 
@@ -96,7 +121,7 @@ function consistentCover(tracks) {
   return covers.size === 1 ? covers.values().next().value : undefined;
 }
 
-async function fillLibraryAlbumCovers(client, albums) {
+async function fillLibraryAlbumCovers(client, albums, albumAttrs) {
   const missing = albums.filter((album) => !album.imageUrl && resourceIdPattern("albums").test(album.id));
   if (!missing.length) return;
   // Apple only includes an album's tracks when looking up one library album at a time.
@@ -108,6 +133,9 @@ async function fillLibraryAlbumCovers(client, albums) {
       client.check();
       const resource = result?.data?.find((item) => item.id === album.id);
       if (!resource) return;
+      if (albumAttrs && !albumAttrs.get(album.id)?.upc) {
+        albumAttrs.set(album.id, albumReleaseAttrs(resource));
+      }
       const linkedArtwork = resource.relationships?.catalog?.data?.[0]?.attributes?.artwork;
       const tracks = toTracks(resource.relationships?.tracks?.data, client.storefront);
       const imageUrl = artworkUrl(resource.attributes?.artwork) || artworkUrl(linkedArtwork) || consistentCover(tracks);
@@ -201,9 +229,10 @@ async function collection(group, value) {
   } else if (!catalog) {
     await fillTrackAlbums(client, tracks, 1200);
   }
+  if (!catalog) await hydrateJapaneseTrackMeta(tracks, storefront);
   await localizeJapaneseTrackTitles(tracks, storefront);
   if (group === "albums") {
-    await restoreReleaseNames([{item,attrs:resource.attributes ?? {}}],tracks,storefront,true);
+    await restoreReleaseNames([{ item, attrs: albumReleaseAttrs(resource) }], tracks, storefront, { detail: true });
   }
   return { item, tracks };
 }
@@ -316,7 +345,7 @@ export async function artist({ id }) {
   const releases = new Map();
   for (const [entries, singleView] of [[fullAlbums,false],[singles,true]]) {
     for (const entry of entries) {
-      const attrs = entry.attributes ?? {};
+      const attrs = albumReleaseAttrs(entry);
       const item = toItem(entry, storefront);
       const row = releases.get(item.id) ?? {item, attrs, priority:0};
       const suffix = /\s+-\s+(EP|Single)\s*$/i.exec(attrs.name)?.[1].toLowerCase();

@@ -6,6 +6,28 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.2.1 统一纯 Go 助手、Windows 在线无损与双端 amdl / Packaging and corresponding source
+
+0.2.1 将原 `bin/amlocal*` 与原 Node.js sidecar（`bin/amserver` + `helper/server/*.js`）合并为单一纯 Go 多模式二进制 `bin/amhelper*`（对应完整 Go 源码见 `source/helper/amhelper/`，AGPL-3.0-only），运行期彻底移除 Node.js 依赖，同时新增补丁版 `helper/amdl/amdl-windows-amd64.exe` 以在 Windows x64 / ARM64 开箱支持在线无损与一次登录；进程权限相对 0.2.0 由 12 项收敛至 7 项（`PermissionsGrow === false`）。
+
+- 构建摘要见 [构建摘要 / Build manifest](jdxb.apple-music-0.2.1.zip.build.json)。
+- 四平台统一 `bin/amhelper*` 由 `source/scripts/build-local.sh --helper-only`（Go 1.27.5，`CGO_ENABLED=0`，`-trimpath -ldflags="-s -w -buildid="`）自 `source/helper/amhelper/` 编译，并通过 `bin/local-build.json` 校验 33 份构建输入、6 份本地助手与 2 份 `amdl` 二进制摘要。
+- 双平台 `helper/amdl/amdl-darwin-arm64` 与 `helper/amdl/amdl-windows-amd64.exe` 均由 `source/scripts/build-amdl.sh` 从上游 amdl v2.7.0（commit `40515b6`）应用同一组 `source/patches/amdl-media-user-token.{patch,go}` 交叉编译：
+
+```sh
+# macOS Apple Silicon
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+  -ldflags "-s -w -buildid= -X amdl/internal/buildinfo.Version=v2.7.0 -X amdl/internal/buildinfo.Commit=40515b6 -X amdl/internal/buildinfo.BuildDate=2026-12-21T18:57:48Z" \
+  -o amdl-darwin-arm64 ./apps/amdl
+
+# Windows x64 (also used on Windows 11 ARM64 via Prism)
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
+  -ldflags "-s -w -buildid= -X amdl/internal/buildinfo.Version=v2.7.0 -X amdl/internal/buildinfo.Commit=40515b6 -X amdl/internal/buildinfo.BuildDate=2026-12-21T18:57:48Z" \
+  -o amdl-windows-amd64.exe ./apps/amdl
+```
+
+In 0.2.1, `bin/amhelper*` unifies AAC/upload, local ALAC, and the online lossless sidecar into a single pure-Go binary (full corresponding source under `source/helper/amhelper/`), removing the Node.js runtime dependency and adding Windows x64 / ARM64 online lossless via the patched `helper/amdl/amdl-windows-amd64.exe`. See [Build manifest](jdxb.apple-music-0.2.1.zip.build.json).
+
 ## 0.2.0 打包 / Packaging
 
 0.2.0 沿用 `package-release.mjs --baseline-014` 打包(与 0.1.19 同一批助手与 amdl 补丁构建);

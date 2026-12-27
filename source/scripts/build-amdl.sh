@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+if [[ -x "$root/.tools/sdk/go/bin/go" ]]; then
+  export PATH="$root/.tools/sdk/go/bin:$PATH"
+  export GOCACHE="$root/.tools/gocache"
+fi
+
+src="$root/资料/参考实现/amdl-web-v2.7.0"
+patch_file="$root/plugin/patches/amdl-media-user-token.patch"
+extra_go="$root/plugin/patches/amdl-media-user-token.go"
+out_dir="$root/plugin/helper/amdl"
+mkdir -p "$out_dir"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp -R "$src" "$work/amdl"
+patch -d "$work/amdl" -p1 < "$patch_file"
+cp "$extra_go" "$work/amdl/internal/api/"
+
+ldflags="-s -w -buildid= -X amdl/internal/buildinfo.Version=v2.7.0 -X amdl/internal/buildinfo.Commit=40515b6 -X amdl/internal/buildinfo.BuildDate=2026-12-21T18:57:48Z"
+
+build_target() {
+  local goos="$1" goarch="$2" name="$3"
+  echo "Building $name ($goos/$goarch)..."
+  (
+    cd "$work/amdl"
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOPROXY="${GOPROXY:-off}" \
+      go build -trimpath -ldflags "$ldflags" -o "$work/$name" ./apps/amdl
+  )
+  if [[ "$goos" == "windows" ]]; then
+    chmod 0644 "$work/$name"
+  else
+    chmod 0755 "$work/$name"
+  fi
+  mv "$work/$name" "$out_dir/$name"
+  shasum -a 256 "$out_dir/$name"
+}
+
+target="${1:-windows}"
+case "$target" in
+  windows)
+    build_target windows amd64 amdl-windows-amd64.exe
+    ;;
+  darwin)
+    build_target darwin arm64 amdl-darwin-arm64
+    ;;
+  all)
+    build_target darwin arm64 amdl-darwin-arm64
+    build_target windows amd64 amdl-windows-amd64.exe
+    ;;
+  *)
+    echo "Usage: $0 [windows|darwin|all]" >&2
+    exit 1
+    ;;
+esac

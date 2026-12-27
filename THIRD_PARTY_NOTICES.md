@@ -17,7 +17,7 @@
 
 ## 播放助手的依赖许可
 
-### mp4ff v0.61.0
+### mp4ff v0.64.0（早期 0.1.x 基线为 v0.61.0）
 
 ````text
 MIT License
@@ -171,6 +171,11 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use these files except in compliance with the License.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 ````
+
+## 0.2.1 开发包 · 2026-12-26
+
+- **统一纯 Go 多模式播放助手（`bin/amhelper*`）**：基于 MyGo Apple Music `b5e4f25` `helper/`（AGPL-3.0-only，依赖 `github.com/Eyevinn/mp4ff v0.64.0`，MIT 许可），在 `helper/amhelper/` 内合并了原只读本地 ALAC 目录服务（原 `helper/local.go`）、个人上传启动孤儿 `.part` 清理，以及原 Node sidecar 全部逻辑（CBCS AES-128-CBC 解密、fMP4 解析与渐进式 MP4 封装、内嵌自研 `login-page.html` 与 `amdl` 子进程托管，Windows 隐藏子进程窗口）。不再分发独立的 `bin/amlocal*`、`bin/amserver` 或 `helper/server/*.js`，运行零 Node.js 依赖；构建工具链 Go 1.27.5、`CGO_ENABLED=0`、`-trimpath`、`-ldflags="-s -w -buildid="`。
+- **补丁版 `amdl-windows-amd64.exe`**：与 `helper/amdl/amdl-darwin-arm64` 使用同一份 `amdl v2.7.0`（commit `40515b6`，AGPL-3.0）上游源码与 `plugin/patches/amdl-media-user-token.{patch,go}` 补丁交叉编译（Go 1.27.5，`CGO_ENABLED=0 GOOS=windows GOARCH=amd64`，见 `scripts/build-amdl.sh`），SHA-256 `61010023a0d39acb5d7ce5ceebcf22d93ff190d52ce2de125835ac0d394d8be5`。
 
 ## 0.1.19 开发包 · 2026-12-22
 

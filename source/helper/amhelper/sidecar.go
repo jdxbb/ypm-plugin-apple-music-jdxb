@@ -1,0 +1,1688 @@
+package main
+
+// Online ALAC / Hi-Res sidecar mode (replaces bin/amserver + helper/server/*.js).
+// Pure Go implementation: embeds login-page.html, manages amdl child process,
+// resolves fMP4 plans, decrypts CBCS samples with crypto/aes, and serves
+// progressive MP4 with exact Range/206/416 support on 127.0.0.1.
+
+import (
+	"context"
+	"crypto/rand"
+	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed login-page.html
+var sidecarLoginPageHTML []byte
+
+const sidecarAppleUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+type sidecarConfig struct {
+	Port           int    `json:"port"`
+	CacheDir       string `json:"cacheDir"`
+	Storefront     string `json:"storefront"`
+	AudioPolicy    string `json:"audioPolicy"`
+	Language       string `json:"language"`
+	DeveloperToken string `json:"developerToken"`
+	AmdlBase       string `json:"amdlBase"`
+	AmdlBinary     string `json:"amdlBinary"`
+	AmdlDir        string `json:"amdlDir"`
+	AmdlDataDir    string `json:"amdlDataDir"`
+	AmpApiBase     string `json:"ampApiBase"`
+}
+
+type amdlKeyMaterial struct {
+	Key []byte
+	IV  []byte
+}
+
+type amdlFragment struct {
+	URL        string
+	Samples    []sidecarSample
+	MdatOffset int64
+	MdatLen    int64
+	KeyURI     string
+}
+
+type amdlPlanMeta struct {
+	Codec            string
+	BitDepth         int
+	SampleRate       int
+	Bitrate          int
+	DurationMs       int
+	Quality          string
+	RequestedQuality string
+	FallbackReason   string
+}
+
+type amdlPlan struct {
+	InitInfo     *sidecarInitInfo
+	Head         []byte
+	Fragments    []amdlFragment
+	Samples      []sidecarSample
+	TotalPayload int64
+	Keys         map[string]amdlKeyMaterial
+	IVSource     []byte
+	Meta         amdlPlanMeta
+	ExpiresAt    time.Time
+}
+
+type planCall struct {
+	done chan struct{}
+	plan *amdlPlan
+	err  error
+}
+
+const (
+	maxCachedPlans      = 64
+	maxSidecarLogBytes  = 2 << 20  // 2 MiB cap for sidecar.log
+	maxSidecarInitBytes = 16 << 20 // 16 MiB cap for init segment
+	maxSidecarMoofBytes = 16 << 20 // 16 MiB cap for single moof box
+)
+
+type sidecarServer struct {
+	cfgMu        sync.RWMutex
+	cfg          sidecarConfig
+	secretPrefix string
+	amdl         *amdlManager
+	amdlClient   *http.Client // Loopback-only client for local amdl backend (Proxy: nil)
+	extClient    *http.Client // External client for amp-api & Apple CDN (ProxyFromEnvironment + HTTP/2)
+
+	logMu      sync.Mutex
+	planMu     sync.Mutex
+	planEpoch  uint64
+	planCtx    context.Context
+	planCancel context.CancelFunc
+	plans      map[string]*amdlPlan
+	inflight   map[string]*planCall
+}
+
+func newSidecarServer(cfg sidecarConfig, secret string) *sidecarServer {
+	if cfg.Storefront == "" {
+		cfg.Storefront = "cn"
+	}
+	amdlTransport := &http.Transport{
+		Proxy:               nil, // Never send 127.0.0.1 amdl traffic through a system/env proxy
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	amdlClient := &http.Client{Transport: amdlTransport}
+
+	extTransport := http.DefaultTransport.(*http.Transport).Clone()
+	extTransport.MaxIdleConns = 16
+	extTransport.MaxIdleConnsPerHost = 8
+	extTransport.IdleConnTimeout = 30 * time.Second
+	extClient := &http.Client{Transport: extTransport}
+
+	planCtx, planCancel := context.WithCancel(context.Background())
+
+	return &sidecarServer{
+		cfg:          cfg,
+		secretPrefix: "/" + secret,
+		amdl:         newAmdlManager(cfg, amdlClient),
+		amdlClient:   amdlClient,
+		extClient:    extClient,
+		planCtx:      planCtx,
+		planCancel:   planCancel,
+		plans:        map[string]*amdlPlan{},
+		inflight:     map[string]*planCall{},
+	}
+}
+
+func (s *sidecarServer) getConfig() sidecarConfig {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg
+}
+
+func (s *sidecarServer) updateConfig(patch struct {
+	AudioPolicy    *string `json:"audioPolicy"`
+	Language       *string `json:"language"`
+	DeveloperToken *string `json:"developerToken"`
+	Storefront     *string `json:"storefront"`
+}) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if patch.AudioPolicy != nil {
+		s.cfg.AudioPolicy = *patch.AudioPolicy
+	}
+	if patch.Language != nil {
+		s.cfg.Language = *patch.Language
+	}
+	if patch.DeveloperToken != nil && *patch.DeveloperToken != "" {
+		s.cfg.DeveloperToken = *patch.DeveloperToken
+	}
+	if patch.Storefront != nil && *patch.Storefront != "" {
+		s.cfg.Storefront = *patch.Storefront
+	}
+}
+
+func sanitizeLogField(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	return s
+}
+
+// withoutURL strips *url.Error wrappers so signed/authenticated CDN or API URLs
+// never leak into sidecar.log, stderr, or JSON error responses.
+func withoutURL(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		inner := withoutURL(ue.Err)
+		if ue.Op != "" {
+			return fmt.Errorf("%s: %w", ue.Op, inner)
+		}
+		return inner
+	}
+	return err
+}
+
+func sanitizeErrForLog(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := withoutURL(err).Error()
+	msg = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(msg))
+	if idx := strings.Index(msg, "://"); idx >= 0 {
+		msg = "[redacted-url]"
+	}
+	if len(msg) > 160 {
+		msg = msg[:160] + "..."
+	}
+	return msg
+}
+
+func (s *sidecarServer) clearPlans() {
+	s.planMu.Lock()
+	s.planEpoch++
+	clear(s.plans)
+	clear(s.inflight)
+	oldCancel := s.planCancel
+	s.planCtx, s.planCancel = context.WithCancel(context.Background())
+	s.planMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+}
+
+func (s *sidecarServer) perfLog(line string) {
+	dir := s.getConfig().CacheDir
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "amserver")
+	}
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	logPath := filepath.Join(dir, "sidecar.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() >= maxSidecarLogBytes {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	}
+	f, err := os.OpenFile(logPath, flags, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().UTC().Format(time.RFC3339Nano), line)
+}
+
+func sidecarSendJSON(w http.ResponseWriter, status int, data any) {
+	body, _ := json.Marshal(data)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	pathname := r.URL.Path
+	if s.secretPrefix != "" {
+		if !strings.HasPrefix(pathname, s.secretPrefix+"/") {
+			sidecarSendJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		pathname = strings.TrimPrefix(pathname, s.secretPrefix)
+	}
+
+	if strings.HasPrefix(pathname, "/apple-music") {
+		safePath := sanitizeLogField(pathname)
+		rng := sanitizeLogField(r.Header.Get("Range"))
+		if len(rng) > 40 {
+			rng = rng[:40]
+		}
+		suffix := ""
+		if rng != "" {
+			suffix = " Range:" + rng
+		}
+		fmt.Fprintf(os.Stderr, "[req] %s %s%s\n", r.Method, safePath, suffix)
+		s.perfLog(fmt.Sprintf("req %s %s%s", r.Method, safePath, suffix))
+	}
+
+	switch {
+	case pathname == "/login" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(sidecarLoginPageHTML)
+
+	case pathname == "/apple-music/amdl/login" && r.Method == http.MethodPost:
+		s.handleAmdlLogin(w, r, false)
+
+	case pathname == "/apple-music/amdl/login/2fa" && r.Method == http.MethodPost:
+		s.handleAmdlLogin(w, r, true)
+
+	case pathname == "/" || pathname == "/apple-music":
+		a, _ := s.amdl.ensure(r.Context())
+		cfg := s.getConfig()
+		state := "down"
+		var amdlURL any = nil
+		if a != nil {
+			state = a.getStatus().State
+			amdlURL = a.base
+		}
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"service":   "apple-music-plugin-server",
+			"amdlState": state,
+			"amdlUrl":   amdlURL,
+			"config": map[string]any{
+				"port":       cfg.Port,
+				"cacheDir":   cfg.CacheDir,
+				"storefront": cfg.Storefront,
+			},
+		})
+
+	case pathname == "/apple-music/amdl/config" && r.Method == http.MethodPost:
+		var patch struct {
+			AudioPolicy    *string `json:"audioPolicy"`
+			Language       *string `json:"language"`
+			DeveloperToken *string `json:"developerToken"`
+			Storefront     *string `json:"storefront"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&patch); err != nil {
+			sidecarSendJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "invalid JSON body"})
+			return
+		}
+		s.updateConfig(patch)
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true})
+
+	case pathname == "/apple-music/amdl/status":
+		a := s.amdl.ensureFresh(r.Context())
+		cfg := s.getConfig()
+		state := "down"
+		regions := []string{}
+		loginSupported := false
+		var amdlURL any = nil
+		if a != nil {
+			st := a.getStatus()
+			state = st.State
+			regions = st.Regions
+			loginSupported = st.LoginSupported
+			amdlURL = a.base
+		}
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code":           200,
+			"state":          state,
+			"regions":        regions,
+			"loginSupported": loginSupported,
+			"amdlUrl":        amdlURL,
+			"tier":           cfg.AudioPolicy,
+			"language":       cfg.Language,
+		})
+
+	case pathname == "/apple-music/status":
+		a := s.amdl.ensureFresh(r.Context())
+		amdlState := "down"
+		var amdlURL any = nil
+		if a != nil {
+			amdlState = a.getStatus().State
+			amdlURL = a.base
+		}
+		stStr := "logout"
+		if amdlState == "ready" {
+			stStr = "login"
+		}
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code":      200,
+			"status":    stStr,
+			"amdlState": amdlState,
+			"amdlUrl":   amdlURL,
+		})
+
+	case pathname == "/apple-music/amdl/songUrl" && r.Method == http.MethodPost:
+		s.handleSongURL(w, r)
+
+	case pathname == "/apple-music/amdl/probe" && r.Method == http.MethodPost:
+		s.handleProbe(w, r)
+
+	case pathname == "/apple-music/amdl/account" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.handleAccount(w, r)
+
+	case pathname == "/apple-music/amdl/token" && r.Method == http.MethodGet:
+		s.handleToken(w, r)
+
+	case pathname == "/apple-music/amdl/logout" && r.Method == http.MethodPost:
+		s.handleLogout(w, r)
+
+	case pathname == "/apple-music/stream-amdl" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.handleStream(w, r)
+
+	default:
+		sidecarSendJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	}
+}
+
+func (s *sidecarServer) handleAmdlLogin(w http.ResponseWriter, r *http.Request, twoStep bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if err != nil {
+		sidecarSendJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"code": "invalid_request", "message": "invalid body"},
+		})
+		return
+	}
+	var body map[string]any
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		body = map[string]any{}
+	} else if err := json.Unmarshal(raw, &body); err != nil {
+		sidecarSendJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]string{"code": "invalid_request", "message": "invalid JSON body"},
+		})
+		return
+	}
+
+	var targetPath string
+	var payload map[string]string
+	if !twoStep {
+		username := strings.TrimSpace(fmt.Sprint(defaultVal(body["username"], "")))
+		password := fmt.Sprint(defaultVal(body["password"], ""))
+		if username == "" || strings.TrimSpace(password) == "" {
+			sidecarSendJSON(w, http.StatusBadRequest, map[string]any{
+				"error": map[string]string{"code": "invalid_request", "message": "username and password are required"},
+			})
+			return
+		}
+		targetPath = "/api/v1/wrapper/login"
+		payload = map[string]string{"username": username, "password": password}
+	} else {
+		loginID := strings.TrimSpace(fmt.Sprint(defaultVal(body["login_id"], "")))
+		code := strings.TrimSpace(fmt.Sprint(defaultVal(body["code"], "")))
+		if loginID == "" || code == "" {
+			sidecarSendJSON(w, http.StatusBadRequest, map[string]any{
+				"error": map[string]string{"code": "invalid_request", "message": "login_id and code are required"},
+			})
+			return
+		}
+		targetPath = "/api/v1/wrapper/login/" + url.PathEscape(loginID) + "/2fa"
+		payload = map[string]string{"two_step_code": code}
+	}
+
+	a, _ := s.amdl.ensure(r.Context())
+	if a == nil {
+		sidecarSendJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]string{"code": "amdl_unavailable", "message": "amdl backend is not available"},
+		})
+		return
+	}
+
+	payloadBytes, _ := json.Marshal(payload)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+targetPath, strings.NewReader(string(payloadBytes)))
+	if err != nil {
+		sidecarSendJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]string{"code": "amdl_login_failed", "message": sanitizeErrForLog(err)},
+		})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.amdlClient.Do(req)
+	if err != nil {
+		sidecarSendJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]string{"code": "amdl_login_failed", "message": sanitizeErrForLog(err)},
+		})
+		return
+	}
+	defer resp.Body.Close()
+
+	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out map[string]any
+	if err := json.Unmarshal(respRaw, &out); err != nil {
+		sidecarSendJSON(w, http.StatusBadGateway, map[string]any{
+			"error": map[string]string{"code": "amdl_bad_response", "message": "amdl returned an unreadable response"},
+		})
+		return
+	}
+
+	tag := "amdlLogin"
+	if twoStep {
+		tag = "amdlLogin2fa"
+	}
+	statusNote := fmt.Sprint(defaultVal(out["status"], ""))
+	if statusNote == "" {
+		if errObj, ok := out["error"].(map[string]any); ok {
+			statusNote = fmt.Sprint(defaultVal(errObj["code"], ""))
+		}
+	}
+	s.perfLog(fmt.Sprintf("%s %d %s", tag, resp.StatusCode, sanitizeLogField(statusNote)))
+	if resp.StatusCode == http.StatusOK {
+		refCtx, refCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		s.amdl.refresh(refCtx, a)
+		refCancel()
+	}
+	sidecarSendJSON(w, resp.StatusCode, out)
+}
+
+func defaultVal(v any, fallback any) any {
+	if v == nil {
+		return fallback
+	}
+	return v
+}
+
+func (s *sidecarServer) handleAccount(w http.ResponseWriter, r *http.Request) {
+	a := s.amdl.ensureFresh(r.Context())
+	t0 := time.Now()
+	if a == nil || a.getStatus().State == "down" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+		})
+		return
+	}
+	if a.getStatus().State == "login-required" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_LOGIN_REQUIRED:amdl 未登录 Apple ID",
+		})
+		return
+	}
+	cfg := s.getConfig()
+	dev := cfg.DeveloperToken
+	if dev == "" {
+		s.perfLog(fmt.Sprintf("amdlAccount fail %dms AMDL_NO_DEV_TOKEN", time.Since(t0).Milliseconds()))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_NO_DEV_TOKEN:缺少 Apple Music 开发者令牌",
+		})
+		return
+	}
+
+	tokCtx, tokCancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer tokCancel()
+	tokReq, _ := http.NewRequestWithContext(tokCtx, http.MethodGet, a.base+"/api/v1/amdl/media-user-token", nil)
+	tokRes, err := s.amdlClient.Do(tokReq)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlAccount fail %dms %s", time.Since(t0).Milliseconds(), safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	defer tokRes.Body.Close()
+	var tj struct {
+		Token string `json:"token"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(tokRes.Body, 1<<20)).Decode(&tj)
+	if tokRes.StatusCode < 200 || tokRes.StatusCode >= 300 || tj.Token == "" {
+		msg := "token unavailable"
+		if tj.Error != nil && tj.Error.Message != "" {
+			msg = tj.Error.Message
+		}
+		s.perfLog(fmt.Sprintf("amdlAccount fail %dms token %d", time.Since(t0).Milliseconds(), tokRes.StatusCode))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": msg})
+		return
+	}
+
+	ampBase := strings.TrimRight(cfg.AmpApiBase, "/")
+	if ampBase == "" {
+		ampBase = "https://amp-api.music.apple.com"
+	}
+	apiCtx, apiCancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer apiCancel()
+	apiReq, err := http.NewRequestWithContext(apiCtx, http.MethodGet, ampBase+"/v1/me/storefront", nil)
+	if err != nil {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": sanitizeErrForLog(err)})
+		return
+	}
+	apiReq.Header.Set("Authorization", "Bearer "+dev)
+	apiReq.Header.Set("Origin", "https://music.apple.com")
+	apiReq.Header.Set("Referer", "https://music.apple.com/")
+	apiReq.Header.Set("User-Agent", sidecarAppleUA)
+	apiReq.Header.Set("Accept", "application/json")
+	apiReq.Header.Set("media-user-token", tj.Token)
+
+	apiRes, err := s.extClient.Do(apiReq)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlAccount fail %dms %s", time.Since(t0).Milliseconds(), safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	defer apiRes.Body.Close()
+
+	var sfBody struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.NewDecoder(io.LimitReader(apiRes.Body, 1<<20)).Decode(&sfBody)
+	if apiRes.StatusCode >= 200 && apiRes.StatusCode < 300 {
+		sf := ""
+		if len(sfBody.Data) > 0 {
+			sf = sfBody.Data[0].ID
+		}
+		s.perfLog(fmt.Sprintf("amdlAccount ok %dms storefront=%s", time.Since(t0).Milliseconds(), sf))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "storefront": sf})
+		return
+	}
+	s.perfLog(fmt.Sprintf("amdlAccount fail %dms http=%d", time.Since(t0).Milliseconds(), apiRes.StatusCode))
+	sidecarSendJSON(w, http.StatusOK, map[string]any{
+		"code":    apiRes.StatusCode,
+		"message": fmt.Sprintf("HTTP %d", apiRes.StatusCode),
+	})
+}
+
+func (s *sidecarServer) handleToken(w http.ResponseWriter, r *http.Request) {
+	a := s.amdl.ensureFresh(r.Context())
+	if a == nil || a.getStatus().State == "down" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+		})
+		return
+	}
+	if a.getStatus().State == "login-required" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_LOGIN_REQUIRED:amdl 未登录 Apple ID",
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/api/v1/amdl/media-user-token", nil)
+	res, err := s.amdlClient.Do(req)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlToken fail %s", safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	defer res.Body.Close()
+	var body struct {
+		Token   string `json:"token"`
+		Account string `json:"account"`
+		Region  string `json:"region"`
+		Source  string `json:"source"`
+		Error   *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body)
+	if res.StatusCode >= 200 && res.StatusCode < 300 && body.Token != "" {
+		s.perfLog(fmt.Sprintf("amdlToken ok region=%s", sanitizeLogField(body.Region)))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code":    200,
+			"token":   body.Token,
+			"account": body.Account,
+			"region":  body.Region,
+			"source":  body.Source,
+		})
+		return
+	}
+	errCode := ""
+	errMsg := "token unavailable"
+	if body.Error != nil {
+		errCode = body.Error.Code
+		if body.Error.Message != "" {
+			errMsg = body.Error.Message
+		}
+	}
+	code := res.StatusCode
+	if code == 0 {
+		code = 502
+	}
+	s.perfLog(fmt.Sprintf("amdlToken fail %d %s", res.StatusCode, sanitizeLogField(errCode)))
+	sidecarSendJSON(w, http.StatusOK, map[string]any{"code": code, "message": errMsg})
+}
+
+func (s *sidecarServer) handleLogout(w http.ResponseWriter, r *http.Request) {
+	s.clearPlans()
+	a := s.amdl.ensureFresh(r.Context())
+	if a == nil || a.getStatus().State != "ready" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true, "skipped": true})
+		return
+	}
+	var body struct {
+		Account string `json:"account"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
+	accountID := strings.TrimSpace(body.Account)
+	if accountID == "" {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/api/v1/accounts", nil)
+		res, err := s.amdlClient.Do(req)
+		cancel()
+		if err == nil {
+			var listBody struct {
+				Accounts []struct {
+					ID      string `json:"id"`
+					Default bool   `json:"default"`
+				} `json:"accounts"`
+			}
+			_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&listBody)
+			res.Body.Close()
+			for _, acc := range listBody.Accounts {
+				if acc.Default {
+					accountID = acc.ID
+					break
+				}
+			}
+			if accountID == "" && len(listBody.Accounts) > 0 {
+				accountID = listBody.Accounts[0].ID
+			}
+		}
+	}
+	if accountID == "" {
+		s.perfLog("amdlLogout skipped (no account)")
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true, "skipped": true})
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"account_id": accountID})
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/api/v1/wrapper/logout", strings.NewReader(string(payload)))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := s.amdlClient.Do(req)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlLogout fail %s", safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	defer res.Body.Close()
+	var out struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out)
+	s.clearPlans()
+	s.amdl.refresh(r.Context(), a)
+	s.perfLog(fmt.Sprintf("amdlLogout %d", res.StatusCode))
+	respObj := map[string]any{"code": res.StatusCode}
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		respObj["code"] = 200
+	}
+	if out.Error != nil && out.Error.Message != "" {
+		respObj["message"] = out.Error.Message
+	}
+	sidecarSendJSON(w, http.StatusOK, respObj)
+}
+
+func (s *sidecarServer) handleProbe(w http.ResponseWriter, r *http.Request) {
+	var params struct {
+		ID      string `json:"id"`
+		MaxRate int    `json:"maxRate"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&params); err != nil {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 400, "message": "invalid JSON body"})
+		return
+	}
+	if params.ID == "" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 404, "message": "missing id"})
+		return
+	}
+	safeID := sanitizeLogField(params.ID)
+	a := s.amdl.ensureFresh(r.Context())
+	t0 := time.Now()
+	if a == nil || a.getStatus().State == "down" {
+		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms AMDL_UNAVAILABLE", safeID, time.Since(t0).Milliseconds()))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+		})
+		return
+	}
+	if a.getStatus().State == "login-required" {
+		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms AMDL_LOGIN_REQUIRED", safeID, time.Since(t0).Milliseconds()))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_LOGIN_REQUIRED:amdl 未登录 Apple ID",
+		})
+		return
+	}
+	level := "lossless"
+	if params.MaxRate >= 192000 {
+		level = "hires"
+	}
+	rpcBody, _ := json.Marshal(map[string]any{
+		"method": "resolve",
+		"params": map[string]string{"song_id": params.ID, "level": level},
+	})
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/api/v1/rpc/player", strings.NewReader(string(rpcBody)))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := s.amdlClient.Do(req)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	defer res.Body.Close()
+	var body struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Result *struct {
+			Codec            string `json:"codec"`
+			SampleRate       int    `json:"sample_rate"`
+			BitDepth         int    `json:"bit_depth"`
+			Quality          string `json:"quality"`
+			RequestedQuality string `json:"requested_quality"`
+			FallbackReason   string `json:"fallback_reason"`
+		} `json:"result"`
+	}
+	_ = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&body)
+	if res.StatusCode < 200 || res.StatusCode >= 300 || body.Error != nil {
+		code := strconv.Itoa(res.StatusCode)
+		msg := ""
+		if body.Error != nil {
+			if body.Error.Code != "" {
+				code = body.Error.Code
+			}
+			msg = body.Error.Message
+		}
+		fullMsg := fmt.Sprintf("AMDL_RESOLVE_%s:%s", code, msg)
+		s.perfLog(fmt.Sprintf("amdlProbe %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), sanitizeLogField(fullMsg)))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": fullMsg})
+		return
+	}
+	codec, quality, requested, fallback := "", "", "", ""
+	rate, bits := 0, 0
+	if body.Result != nil {
+		codec = body.Result.Codec
+		rate = body.Result.SampleRate
+		bits = body.Result.BitDepth
+		quality = body.Result.Quality
+		requested = body.Result.RequestedQuality
+		fallback = body.Result.FallbackReason
+	}
+	s.perfLog(fmt.Sprintf("amdlProbe %s ok %dms level=%s codec=%s rate=%d bits=%d q=%s fallback=%s",
+		safeID, time.Since(t0).Milliseconds(), level, sanitizeLogField(codec), rate, bits, sanitizeLogField(quality), sanitizeLogField(fallback)))
+	sidecarSendJSON(w, http.StatusOK, map[string]any{
+		"code":      200,
+		"codec":     codec,
+		"rate":      rate,
+		"bits":      bits,
+		"quality":   quality,
+		"requested": requested,
+		"fallback":  fallback,
+	})
+}
+
+func (s *sidecarServer) fetchRange(ctx context.Context, targetURL string, offset, length int64) ([]byte, error) {
+	if length <= 0 {
+		return []byte{}, nil
+	}
+	rangeHeader := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
+	var lastErr error
+	for attempt := 0; attempt <= 3; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			cancel()
+			return nil, withoutURL(err)
+		}
+		req.Header.Set("Range", rangeHeader)
+		res, err := s.extClient.Do(req)
+		if err == nil {
+			if res.StatusCode == http.StatusPartialContent || (res.StatusCode == http.StatusOK && offset == 0) {
+				// Cap read to length+1 so a CDN ignoring Range never causes OOM.
+				data, rerr := io.ReadAll(io.LimitReader(res.Body, length+1))
+				res.Body.Close()
+				cancel()
+				if rerr == nil {
+					if int64(len(data)) == length {
+						return data, nil
+					}
+					if res.StatusCode == http.StatusOK && int64(len(data)) > length {
+						lastErr = errors.New("CDN_IGNORED_RANGE")
+					} else {
+						lastErr = fmt.Errorf("CDN_RANGE_LEN_%d_WANT_%d", len(data), length)
+					}
+				} else {
+					lastErr = withoutURL(rerr)
+				}
+			} else if res.StatusCode == http.StatusOK {
+				res.Body.Close()
+				cancel()
+				lastErr = errors.New("CDN_IGNORED_RANGE")
+			} else {
+				res.Body.Close()
+				cancel()
+				lastErr = fmt.Errorf("CDN_HTTP_%d", res.StatusCode)
+			}
+		} else {
+			cancel()
+			lastErr = withoutURL(err)
+		}
+		if attempt < 3 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(200*(attempt+1)) * time.Millisecond):
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, level string) (*amdlPlan, error) {
+	rpcBody, _ := json.Marshal(map[string]any{
+		"method": "resolve",
+		"params": map[string]string{"song_id": adamID, "level": level},
+	})
+	rpcCtx, rpcCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer rpcCancel()
+	req, err := http.NewRequestWithContext(rpcCtx, http.MethodPost, amdlBase+"/api/v1/rpc/player", strings.NewReader(string(rpcBody)))
+	if err != nil {
+		return nil, withoutURL(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := s.amdlClient.Do(req)
+	if err != nil {
+		return nil, withoutURL(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, fmt.Errorf("AMDL_HTTP_%d", res.StatusCode)
+	}
+	var body struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Result *struct {
+			Codec            string `json:"codec"`
+			BitDepth         int    `json:"bit_depth"`
+			SampleRate       int    `json:"sample_rate"`
+			Bitrate          int    `json:"bitrate"`
+			DurationMs       int    `json:"duration_ms"`
+			Quality          string `json:"quality"`
+			RequestedQuality string `json:"requested_quality"`
+			FallbackReason   string `json:"fallback_reason"`
+			MediaURL         string `json:"media_url"`
+			InitRange        *struct {
+				Offset int64 `json:"offset"`
+				Length int64 `json:"length"`
+			} `json:"init_range"`
+			Segments []struct {
+				URI    string `json:"uri"`
+				Offset int64  `json:"offset"`
+				Length int64  `json:"length"`
+				KeyURI string `json:"key_uri"`
+			} `json:"segments"`
+			Keys []struct {
+				URI string `json:"uri"`
+				Key string `json:"key"`
+				IV  string `json:"iv"`
+			} `json:"keys"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&body); err != nil {
+		return nil, err
+	}
+	if body.Error != nil {
+		code := body.Error.Code
+		if code == "" {
+			code = "ERR"
+		}
+		return nil, fmt.Errorf("AMDL_RESOLVE_%s:%s", code, body.Error.Message)
+	}
+	r := body.Result
+	if r == nil || r.MediaURL == "" || r.InitRange == nil {
+		return nil, errors.New("AMDL_RESOLVE_EMPTY")
+	}
+	if r.InitRange.Offset < 0 || r.InitRange.Length <= 0 || r.InitRange.Length > maxSidecarInitBytes {
+		return nil, errors.New("AMDL_BAD_INIT_RANGE")
+	}
+
+	keys := map[string]amdlKeyMaterial{}
+	for _, k := range r.Keys {
+		if k.URI == "" || k.Key == "" {
+			continue
+		}
+		keyBytes, err := base64.StdEncoding.DecodeString(k.Key)
+		if err != nil {
+			continue
+		}
+		var ivBytes []byte
+		if k.IV != "" {
+			ivBytes, _ = base64.StdEncoding.DecodeString(k.IV)
+		}
+		keys[k.URI] = amdlKeyMaterial{Key: keyBytes, IV: ivBytes}
+	}
+
+	initBytes, err := s.fetchRange(ctx, r.MediaURL, r.InitRange.Offset, r.InitRange.Length)
+	if err != nil {
+		return nil, err
+	}
+	initInfo, err := sidecarParseInit(initBytes)
+	if err != nil {
+		return nil, err
+	}
+	// Never serve a non-ALAC (e.g. AAC) stream on the online lossless path.
+	if initInfo.Codec != "alac" {
+		return nil, fmt.Errorf("STREAM_NOT_ALAC:init codec is %s", initInfo.Codec)
+	}
+	if len(r.Segments) == 0 {
+		return nil, errors.New("AMDL_NO_SEGMENTS")
+	}
+	var ivSource []byte
+	if initInfo.Sinf != nil && initInfo.Sinf.Tenc != nil {
+		if initInfo.Sinf.Tenc.PerSampleIVSize > 0 {
+			return nil, errors.New("AMDL_PER_SAMPLE_IV_UNSUPPORTED:该流使用逐样本 IV,当前不支持")
+		}
+		ivSource = initInfo.Sinf.Tenc.ConstantIV
+	}
+
+	baseURL, err := url.Parse(r.MediaURL)
+	if err != nil {
+		return nil, withoutURL(err)
+	}
+
+	segs := r.Segments
+	built := make([]amdlFragment, len(segs))
+	errs := make([]error, len(segs))
+	workers := 4
+	if len(segs) < workers {
+		workers = len(segs)
+	}
+	segCtx, cancelSeg := context.WithCancel(ctx)
+	defer cancelSeg()
+	var idxMu sync.Mutex
+	nextIdx := 0
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if segCtx.Err() != nil {
+					return
+				}
+				idxMu.Lock()
+				i := nextIdx
+				nextIdx++
+				idxMu.Unlock()
+				if i >= len(segs) {
+					return
+				}
+				seg := segs[i]
+				if seg.Offset < 0 || seg.Length <= 0 {
+					errs[i] = errors.New("AMDL_BAD_SEG_RANGE")
+					cancelSeg()
+					return
+				}
+				segURL := r.MediaURL
+				if seg.URI != "" {
+					if rel, perr := url.Parse(seg.URI); perr == nil {
+						segURL = baseURL.ResolveReference(rel).String()
+					}
+				}
+				headLen := seg.Length
+				if headLen > 8*1024 {
+					headLen = 8 * 1024
+				}
+				head, ferr := s.fetchRange(segCtx, segURL, seg.Offset, headLen)
+				if ferr != nil {
+					errs[i] = ferr
+					cancelSeg()
+					return
+				}
+				moofOff, moofSize, foundMoof := findMoofInHead(head)
+				if !foundMoof || moofOff < 0 || moofSize <= 0 ||
+					moofOff >= seg.Length || moofSize > seg.Length-moofOff ||
+					moofSize > maxSidecarMoofBytes {
+					errs[i] = errors.New("AMDL_NO_MOOF_IN_HEAD")
+					cancelSeg()
+					return
+				}
+				moofEnd := moofOff + moofSize
+				var moofBytes []byte
+				if int64(len(head)) >= moofEnd {
+					moofBytes = head[moofOff:moofEnd]
+				} else {
+					moofBytes, ferr = s.fetchRange(segCtx, segURL, seg.Offset+moofOff, moofSize)
+					if ferr != nil {
+						errs[i] = ferr
+						cancelSeg()
+						return
+					}
+				}
+				moofParsed, perr := sidecarParseMoof(moofBytes)
+				if perr != nil {
+					errs[i] = perr
+					cancelSeg()
+					return
+				}
+				fragSamples, fragTotal, serr := sidecarBuildSamplePlan(moofParsed)
+				if serr != nil {
+					errs[i] = serr
+					cancelSeg()
+					return
+				}
+				remainAfterMoof := seg.Length - moofEnd
+				if remainAfterMoof < 8 {
+					errs[i] = errors.New("BAD_MDAT")
+					cancelSeg()
+					return
+				}
+				wantMdatHdr := int64(16)
+				if remainAfterMoof < wantMdatHdr {
+					wantMdatHdr = remainAfterMoof
+				}
+				mdatHeadStart := seg.Offset + moofEnd
+				var mdatHeadBytes []byte
+				if int64(len(head)) >= moofEnd+wantMdatHdr {
+					mdatHeadBytes = head[moofEnd : moofEnd+wantMdatHdr]
+				} else {
+					mdatHeadBytes, ferr = s.fetchRange(segCtx, segURL, mdatHeadStart, wantMdatHdr)
+					if ferr != nil {
+						errs[i] = ferr
+						cancelSeg()
+						return
+					}
+				}
+				mdatHdr, merr := sidecarMdatHeaderSize(mdatHeadBytes)
+				if merr != nil || int64(mdatHdr) > remainAfterMoof {
+					if merr == nil {
+						merr = errors.New("BAD_MDAT")
+					}
+					errs[i] = merr
+					cancelSeg()
+					return
+				}
+				if int64(fragTotal) > remainAfterMoof-int64(mdatHdr) {
+					errs[i] = fmt.Errorf("AMDL_FRAG_SIZE_MISMATCH @%d", seg.Offset)
+					cancelSeg()
+					return
+				}
+				mdatOffset := mdatHeadStart + int64(mdatHdr)
+				built[i] = amdlFragment{
+					URL:        segURL,
+					Samples:    fragSamples,
+					MdatOffset: mdatOffset,
+					MdatLen:    int64(fragTotal),
+					KeyURI:     seg.KeyURI,
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for _, ferr := range errs {
+		if ferr != nil {
+			return nil, ferr
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	// Verify encryption key/IV availability up front so missing/bad keys fail
+	// cleanly during songUrl preflight (allowing AAC fallback) instead of
+	// aborting mid-stream after HTTP 200 headers are already flushed.
+	var totalSamples uint64
+	var totalPayload int64
+	var totalDuration uint64
+	for i := range built {
+		km, ok := keys[built[i].KeyURI]
+		if !ok {
+			return nil, errors.New("AMDL_KEY_MISSING")
+		}
+		iv := km.IV
+		if len(iv) != 16 {
+			iv = ivSource
+		}
+		if len(km.Key) != 16 || len(iv) != 16 {
+			return nil, errors.New("CBCS_INVALID_KEY_OR_IV")
+		}
+		totalSamples += uint64(len(built[i].Samples))
+		if totalSamples > maxSidecarSamples {
+			return nil, errors.New("MP4_TOO_MANY_SAMPLES")
+		}
+		totalPayload += built[i].MdatLen
+		for j := range built[i].Samples {
+			totalDuration += uint64(built[i].Samples[j].Duration)
+		}
+	}
+	if totalDuration == 0 && initInfo.AlacFrameLength > 0 {
+		for i := range built {
+			for j := range built[i].Samples {
+				built[i].Samples[j].Duration = initInfo.AlacFrameLength
+			}
+		}
+	}
+	allSamples := make([]sidecarSample, 0, int(totalSamples))
+	for i := range built {
+		allSamples = append(allSamples, built[i].Samples...)
+	}
+
+	mp4Head, _, err := sidecarBuildMp4Head(initInfo, allSamples)
+	if err != nil {
+		return nil, err
+	}
+
+	return &amdlPlan{
+		InitInfo:     initInfo,
+		Head:         mp4Head,
+		Fragments:    built,
+		Samples:      allSamples,
+		TotalPayload: totalPayload,
+		Keys:         keys,
+		IVSource:     ivSource,
+		Meta: amdlPlanMeta{
+			Codec:            r.Codec,
+			BitDepth:         r.BitDepth,
+			SampleRate:       r.SampleRate,
+			Bitrate:          r.Bitrate,
+			DurationMs:       r.DurationMs,
+			Quality:          r.Quality,
+			RequestedQuality: r.RequestedQuality,
+			FallbackReason:   r.FallbackReason,
+		},
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	}, nil
+}
+
+func findMoofInHead(head []byte) (int64, int64, bool) {
+	off := int64(0)
+	n := int64(len(head))
+	for off+8 <= n {
+		sz := int64(binary.BigEndian.Uint32(head[off : off+4]))
+		boxType := string(head[off+4 : off+8])
+		hdr := int64(8)
+		if sz == 1 {
+			if off+16 > n {
+				return 0, 0, false
+			}
+			sz = int64(binary.BigEndian.Uint64(head[off+8 : off+16]))
+			hdr = 16
+		} else if sz == 0 {
+			if boxType == "moof" {
+				return off, n - off, true
+			}
+			return 0, 0, false
+		}
+		if sz < hdr {
+			return 0, 0, false
+		}
+		if boxType == "moof" {
+			return off, sz, true
+		}
+		if sz > n-off {
+			return 0, 0, false
+		}
+		off += sz
+	}
+	return 0, 0, false
+}
+
+func (s *sidecarServer) storePlanLocked(key string, plan *amdlPlan, now time.Time) {
+	for k, p := range s.plans {
+		if p == nil || !now.Before(p.ExpiresAt) {
+			delete(s.plans, k)
+		}
+	}
+	if _, exists := s.plans[key]; !exists {
+		for len(s.plans) >= maxCachedPlans {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, p := range s.plans {
+				if oldestKey == "" || p.ExpiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = p.ExpiresAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(s.plans, oldestKey)
+		}
+	}
+	s.plans[key] = plan
+}
+
+func (s *sidecarServer) getAmdlPlan(ctx context.Context, amdlBase, adamID, level string) (*amdlPlan, error) {
+	key := adamID + ":" + level
+	now := time.Now()
+	s.planMu.Lock()
+	if p, ok := s.plans[key]; ok {
+		if now.Before(p.ExpiresAt) {
+			s.planMu.Unlock()
+			return p, nil
+		}
+		delete(s.plans, key)
+	}
+	if call, ok := s.inflight[key]; ok {
+		s.planMu.Unlock()
+		select {
+		case <-call.done:
+			return call.plan, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &planCall{done: make(chan struct{})}
+	s.inflight[key] = call
+	epoch := s.planEpoch
+	parentCtx := s.planCtx
+	s.planMu.Unlock()
+
+	go func() {
+		loadCtx, cancel := context.WithTimeout(parentCtx, 20*time.Second)
+		plan, err := s.loadAmdlPlan(loadCtx, amdlBase, adamID, level)
+		cancel()
+
+		s.planMu.Lock()
+		if s.inflight[key] == call {
+			delete(s.inflight, key)
+		}
+		if err == nil && s.planEpoch == epoch {
+			s.storePlanLocked(key, plan, time.Now())
+		}
+		call.plan = plan
+		call.err = err
+		close(call.done)
+		s.planMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.plan, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *sidecarServer) handleSongURL(w http.ResponseWriter, r *http.Request) {
+	var params struct {
+		ID      string `json:"id"`
+		MaxRate int    `json:"maxRate"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&params)
+	if params.ID == "" {
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 404, "message": "missing id"})
+		return
+	}
+	safeID := sanitizeLogField(params.ID)
+	a := s.amdl.ensureFresh(r.Context())
+	t0 := time.Now()
+	if a == nil || a.getStatus().State == "down" {
+		s.perfLog(fmt.Sprintf("amdlSongUrl %s fail %dms AMDL_UNAVAILABLE", safeID, time.Since(t0).Milliseconds()))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_UNAVAILABLE:amdl 后端不可用(未随包分发或启动失败)",
+		})
+		return
+	}
+	if a.getStatus().State == "login-required" {
+		s.perfLog(fmt.Sprintf("amdlSongUrl %s fail %dms AMDL_LOGIN_REQUIRED", safeID, time.Since(t0).Milliseconds()))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{
+			"code": 503, "message": "AMDL_LOGIN_REQUIRED:amdl 未登录 Apple ID",
+		})
+		return
+	}
+	level := "lossless"
+	if params.MaxRate >= 192000 {
+		level = "hires"
+	}
+	planCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	plan, err := s.getAmdlPlan(planCtx, a.base, params.ID, level)
+	if err != nil {
+		safeErr := sanitizeErrForLog(err)
+		s.perfLog(fmt.Sprintf("amdlSongUrl %s fail %dms %s", safeID, time.Since(t0).Milliseconds(), safeErr))
+		sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 502, "message": safeErr})
+		return
+	}
+	totalSize := int64(len(plan.Head)) + plan.TotalPayload
+	codec := plan.InitInfo.Codec
+	s.perfLog(fmt.Sprintf("amdlSongUrl %s ok %dms level=%s codec=%s rate=%d bits=%d q=%s req=%s fallback=%s size=%d fragments=%d",
+		safeID, time.Since(t0).Milliseconds(), level, sanitizeLogField(plan.Meta.Codec),
+		plan.Meta.SampleRate, plan.Meta.BitDepth, sanitizeLogField(plan.Meta.Quality),
+		sanitizeLogField(plan.Meta.RequestedQuality), sanitizeLogField(plan.Meta.FallbackReason), totalSize, len(plan.Fragments)))
+	streamURL := fmt.Sprintf("http://127.0.0.1:%d%s/apple-music/stream-amdl?adamId=%s&level=%s",
+		s.getConfig().Port, s.secretPrefix, url.QueryEscape(params.ID), level)
+	sidecarSendJSON(w, http.StatusOK, map[string]any{
+		"code":  200,
+		"url":   streamURL,
+		"codec": codec,
+		"size":  totalSize,
+	})
+}
+
+func sidecarParseRange(header string, size int64) (int64, int64, bool) {
+	if size <= 0 || !strings.HasPrefix(header, "bytes=") {
+		return 0, 0, false
+	}
+	spec := strings.TrimPrefix(header, "bytes=")
+	if strings.Contains(spec, ",") {
+		return 0, 0, false
+	}
+	a, b, ok := strings.Cut(spec, "-")
+	if !ok {
+		return 0, 0, false
+	}
+	var from, to int64 = 0, size
+	var err error
+	if a == "" {
+		n, perr := strconv.ParseInt(b, 10, 64)
+		if perr != nil || n <= 0 {
+			return 0, 0, false
+		}
+		if n < size {
+			from = size - n
+		}
+	} else {
+		if from, err = strconv.ParseInt(a, 10, 64); err != nil || from < 0 {
+			return 0, 0, false
+		}
+		if b != "" {
+			last, perr := strconv.ParseInt(b, 10, 64)
+			if perr != nil || last < from {
+				return 0, 0, false
+			}
+			if last+1 < size {
+				to = last + 1
+			}
+		}
+	}
+	if from < 0 || from >= size {
+		return 0, 0, false
+	}
+	return from, to, true
+}
+
+func (s *sidecarServer) handleStream(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	adamID := q.Get("adamId")
+	if adamID == "" {
+		sidecarSendJSON(w, http.StatusBadRequest, map[string]string{"error": "missing adamId"})
+		return
+	}
+	level := q.Get("level")
+	if level != "hires" {
+		level = "lossless"
+	}
+	a, _ := s.amdl.ensure(r.Context())
+	if a == nil {
+		sidecarSendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "amdl unavailable"})
+		return
+	}
+	plan, err := s.getAmdlPlan(r.Context(), a.base, adamID, level)
+	if err != nil {
+		sidecarSendJSON(w, http.StatusBadGateway, map[string]string{"error": sanitizeErrForLog(err)})
+		return
+	}
+
+	headLen := int64(len(plan.Head))
+	total := headLen + plan.TotalPayload
+	start := int64(0)
+	end := total - 1
+	status := http.StatusOK
+	if rng := r.Header.Get("Range"); rng != "" {
+		from, to, ok := sidecarParseRange(rng, total)
+		if !ok {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		start = from
+		end = to - 1
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+	}
+	contentLen := end - start + 1
+	w.Header().Set("Content-Type", "audio/x-m4a")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.FormatInt(contentLen, 10))
+	w.WriteHeader(status)
+	if r.Method == http.MethodHead {
+		return
+	}
+
+	flusher, _ := w.(http.Flusher)
+	written := int64(0)
+	writeSlice := func(chunk []byte) bool {
+		if len(chunk) == 0 {
+			return true
+		}
+		remain := contentLen - written
+		if remain <= 0 {
+			return false
+		}
+		if int64(len(chunk)) > remain {
+			chunk = chunk[:remain]
+		}
+		n, werr := w.Write(chunk)
+		written += int64(n)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return werr == nil && written < contentLen
+	}
+
+	if start < headLen {
+		headEnd := headLen
+		if end+1 < headEnd {
+			headEnd = end + 1
+		}
+		if !writeSlice(plan.Head[start:headEnd]) {
+			return
+		}
+	}
+	if written >= contentLen {
+		return
+	}
+
+	startPayload := int64(0)
+	if start > headLen {
+		startPayload = start - headLen
+	}
+
+	streamCtx, cancelStream := context.WithCancel(r.Context())
+	defer cancelStream()
+
+	type prefetchOutcome struct {
+		data []byte
+		err  error
+	}
+	type prefetchRes struct {
+		index int
+		ch    chan prefetchOutcome
+	}
+	var pf *prefetchRes
+	startPrefetch := func(idx int) {
+		if idx >= len(plan.Fragments) {
+			return
+		}
+		frag := plan.Fragments[idx]
+		ch := make(chan prefetchOutcome, 1)
+		pf = &prefetchRes{index: idx, ch: ch}
+		go func() {
+			data, ferr := s.fetchRange(streamCtx, frag.URL, frag.MdatOffset, frag.MdatLen)
+			ch <- prefetchOutcome{data: data, err: ferr}
+			close(ch)
+		}()
+	}
+
+	abortStream := func(reason string) {
+		fmt.Fprintf(os.Stderr, "[stream-amdl] 失败 %s: %s\n", sanitizeLogField(adamID), sanitizeLogField(reason))
+		if streamCtx.Err() == nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+
+	payloadPos := int64(0)
+	for fi, frag := range plan.Fragments {
+		if streamCtx.Err() != nil || written >= contentLen {
+			return
+		}
+		fragEnd := payloadPos + frag.MdatLen
+		if startPayload > 0 && fragEnd <= startPayload {
+			payloadPos = fragEnd
+			continue
+		}
+
+		var mdat []byte
+		var ferr error
+		if pf != nil && pf.index == fi {
+			out := <-pf.ch
+			mdat, ferr = out.data, out.err
+		} else {
+			mdat, ferr = s.fetchRange(streamCtx, frag.URL, frag.MdatOffset, frag.MdatLen)
+		}
+		pf = nil
+		if ferr != nil {
+			abortStream(sanitizeErrForLog(ferr))
+			return
+		}
+		// Only prefetch the next fragment if the requested range extends into it.
+		if fi+1 < len(plan.Fragments) && headLen+fragEnd <= end {
+			startPrefetch(fi + 1)
+		}
+
+		km, ok := plan.Keys[frag.KeyURI]
+		if !ok {
+			abortStream("AMDL_KEY_MISSING")
+			return
+		}
+		iv := km.IV
+		if len(iv) != 16 {
+			iv = plan.IVSource
+		}
+
+		plain := make([]byte, frag.MdatLen)
+		pos := 0
+		for _, smp := range frag.Samples {
+			if pos+smp.Size > len(mdat) {
+				abortStream("short mdat")
+				return
+			}
+			dec, derr := cbcsDecryptSample(km.Key, iv, mdat[pos:pos+smp.Size], smp.SubSamples)
+			if derr != nil {
+				abortStream(derr.Error())
+				return
+			}
+			copy(plain[pos:pos+smp.Size], dec)
+			pos += smp.Size
+		}
+
+		sliceStart := int64(0)
+		if startPayload > payloadPos {
+			sliceStart = startPayload - payloadPos
+		}
+		if sliceStart < int64(len(plain)) {
+			if !writeSlice(plain[sliceStart:]) {
+				return
+			}
+		}
+		payloadPos = fragEnd
+	}
+}
+
+func runSidecar(cfg sidecarConfig, eof <-chan struct{}) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		log.Fatalf("sidecar listen: %v", err)
+	}
+	defer listener.Close()
+
+	cfg.Port = listener.Addr().(*net.TCPAddr).Port
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	secret := hex.EncodeToString(nonce[:])
+
+	s := newSidecarServer(cfg, secret)
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srv := &http.Server{
+		Handler:           s,
+		BaseContext:       func(net.Listener) context.Context { return srvCtx },
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	shutdown := func() {
+		stopOnce.Do(func() {
+			srvCancel()
+			_ = srv.Close()
+			s.clearPlans()
+			s.amdl.stop()
+			close(done)
+		})
+	}
+
+	// Exit cleanly when the host closes stdin OR sends SIGINT/SIGTERM.
+	go func() {
+		<-eof
+		shutdown()
+	}()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		shutdown()
+	}()
+
+	go func() {
+		_ = srv.Serve(listener)
+	}()
+
+	// Handshake line (exact same protocol as amhelper / server.js --handshake).
+	fmt.Printf("{\"port\":%d,\"secret\":%q}\n", cfg.Port, secret)
+	<-done
+}
