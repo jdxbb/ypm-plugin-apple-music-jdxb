@@ -616,6 +616,25 @@ export async function probeTier(mode, songId = TIER_TEST_SONG, { timeoutMs = 200
   return body;
 }
 
+function sanitizeLosslessDetail(raw) {
+  let text = String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim();
+  if (!text) return "";
+  text = text.replace(/https?:\/\/\S+/gi, "<url>");
+  text = text.replace(
+    /\b(token|cookie|secret|authorization|bearer|password)\s*[:=]\s*\S+/gi,
+    "$1=<redacted>",
+  );
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > 160) text = text.slice(0, 157) + "...";
+  return text;
+}
+
+function losslessPrepareError(detail) {
+  const clean = sanitizeLosslessDetail(detail);
+  const err = error("failed", "The online lossless helper could not prepare this song.");
+  return clean ? Object.assign(err, { detail: clean }) : err;
+}
+
 async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
   const deadline = Date.now() + Math.max(8000, budgetMs);
   for (let attempt = 0; ; attempt++) {
@@ -628,7 +647,7 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
     checkAccount(state);
     const remaining = deadline - Date.now();
     if (remaining <= 500) {
-      throw error("failed", "The online lossless helper could not prepare this song.");
+      throw losslessPrepareError("budget-exceeded");
     }
     try {
       const post = (path) => fetch(`${base}${path}`, {
@@ -656,18 +675,20 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
             { amdlUnavailable: true }
           );
         }
-        throw error("failed", "The online lossless helper could not prepare this song.");
+        throw losslessPrepareError(
+          `http=${response.status} code=${body.code ?? "?"}${message ? " " + message : ""}`,
+        );
       }
       // 严禁有损 AAC 在无损通道静默冒充 lossless
       if (String(body.codec ?? "").toLowerCase() !== "alac") {
-        throw error("failed", "The online lossless helper could not prepare this song.");
+        throw losslessPrepareError(`codec=${String(body.codec ?? "") || "empty"}`);
       }
       return { url: body.url, size: body.size };
     } catch (cause) {
       checkAccount(state);
       if (state.alacHelper !== helper && attempt === 0 && deadline - Date.now() > 4000) continue;
-      if (cause?.amdlLogin || cause?.amdlUnavailable) throw cause;
-      throw error("failed", "The online lossless helper could not prepare this song.");
+      if (cause?.amdlLogin || cause?.amdlUnavailable || cause?.detail) throw cause;
+      throw losslessPrepareError(cause?.message ?? cause);
     }
   }
 }
@@ -1094,9 +1115,10 @@ export async function stream({ id }) {
           if (cause?.amdlLogin || cause?.amdlUnavailable || cause?.code === "setup") {
             losslessDisable(state, 5 * 60 * 1000, cause.message);
           }
+          const detail = cause?.detail ? ` (${cause.detail})` : "";
           console.log(
             `[playback] ${id} online lossless (${mode}) unavailable, falling back to AAC: ` +
-            `${cause?.code ?? "failed"} ${cause?.message ?? cause}`
+            `${cause?.code ?? "failed"} ${cause?.message ?? cause}${detail}`
           );
         }
       }

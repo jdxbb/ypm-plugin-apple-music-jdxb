@@ -3,10 +3,23 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
 )
+
+// ensureAmdlExecutable restores user execute permission (u+x) when a host's zip
+// extractor strips POSIX mode bits on macOS/Linux (e.g. Dart File.writeAsBytes).
+func ensureAmdlExecutable(bin string) {
+	info, err := os.Stat(bin)
+	if err != nil || info.IsDir() {
+		return
+	}
+	if info.Mode()&0o100 == 0 {
+		_ = os.Chmod(bin, info.Mode()|0o100)
+	}
+}
 
 func configureAmdlCmd(cmd *exec.Cmd) {
 	// No special process creation flags required on Unix.

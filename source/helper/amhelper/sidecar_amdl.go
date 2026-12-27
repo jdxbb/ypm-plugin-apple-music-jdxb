@@ -384,6 +384,7 @@ func (m *amdlManager) startOnce(ctx context.Context) (*amdlInstance, error) {
 	}
 
 	dbPath := filepath.Join(dataDir, "amdl.db")
+	ensureAmdlExecutable(bin)
 	cmd := exec.Command(bin, "serve", "--listen", "127.0.0.1:0", "--db", dbPath, "--no-console")
 	cmd.Dir = dataDir
 	cmd.Env = filterAmdlEnv(os.Environ())

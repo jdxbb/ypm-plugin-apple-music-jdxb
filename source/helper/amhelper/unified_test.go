@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1026,5 +1027,54 @@ func TestClearPlansInvalidatesInflightPlan(t *testing.T) {
 	s.planMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("stale in-flight plan polluted cache after clearPlans(): %d plans", remaining)
+	}
+}
+
+func TestEnsureAmdlExecutableRestoresUserExecBit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX execute bit test is Unix-only")
+	}
+	dir := t.TempDir()
+	// Create a non-executable (0644) shell stub imitating a host unzipper that strips +x.
+	fakeStatus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ready":true,"logged_in":false,"regions":[],"login_supported":true}`))
+	}))
+	defer fakeStatus.Close()
+	port := strings.TrimPrefix(fakeStatus.URL, "http://127.0.0.1:")
+
+	stubPath := filepath.Join(dir, "amdl-stub")
+	script := fmt.Sprintf("#!/bin/sh\necho \"addr=127.0.0.1:%s\"\nsleep 10\n", port)
+	if err := os.WriteFile(stubPath, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(stubPath); err != nil || fi.Mode()&0o111 != 0 {
+		t.Fatalf("precondition failed: expected non-executable 0644 file, got mode=%o err=%v", fi.Mode(), err)
+	}
+
+	mgr := newAmdlManager(sidecarConfig{
+		AmdlBinary:  stubPath,
+		AmdlDataDir: filepath.Join(dir, "data"),
+	}, http.DefaultClient)
+	defer mgr.stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	inst, fresh := mgr.ensure(ctx)
+	if inst == nil || !fresh {
+		t.Fatalf("expected non-executable amdl stub to be auto-chmodded and started, got inst=%v fresh=%v", inst, fresh)
+	}
+	if st := inst.getStatus(); st.State != "login-required" {
+		t.Fatalf("unexpected amdl status: %+v", st)
+	}
+	fi, err := os.Stat(stubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&0o100 == 0 {
+		t.Fatalf("expected user execute bit restored, got mode=%o", fi.Mode())
+	}
+	if fi.Mode()&0o022 != 0 {
+		t.Fatalf("auto-chmod must not add group/other write bits, got mode=%o", fi.Mode())
 	}
 }

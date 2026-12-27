@@ -60,6 +60,10 @@ type amdlJobHandle struct {
 	handle syscall.Handle
 }
 
+func ensureAmdlExecutable(bin string) {
+	_ = bin
+}
+
 func configureAmdlCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
