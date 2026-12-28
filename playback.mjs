@@ -7,6 +7,12 @@ import { isCatalogSong, isLibrarySong } from "./models.mjs";
 
 import { probeUpload } from "./alac.mjs";
 import { diagEvent, diagState, syncSidecarDiag } from "./diag.mjs";
+import {
+  BUNDLE_VARIANT,
+  BUNDLED_AMDL_TARGETS,
+  isHelperPlatformBundled,
+  isLosslessPlatformBundled,
+} from "./lossless-bundle.mjs";
 import { beginStream, drainResponse } from "./net-guard.mjs";
 import { noteActive } from "./stats.mjs";
 
@@ -23,14 +29,12 @@ export function resolvePolicy(mode) {
   return "hires";
 }
 
-/** 在线无损(内置 amdl 引擎)随包支持 macOS Apple Silicon 与 Windows x64/ARM64(ARM64 经 Win11 x64 模拟层)。 */
-export function onlineLosslessSupported() {
+/** 在线无损(内置 amdl 引擎)按当前安装包随附的平台目标启用:
+ *  主仓包支持 macOS Apple Silicon 与 Windows x64/ARM64;
+ *  Linux & macOS Intel 专用仓包支持 Linux x64 与 macOS Intel。 */
+export function onlineLosslessSupported(targets = BUNDLED_AMDL_TARGETS) {
   if (typeof host !== "object" || host === null) return false;
-  const x64 =
-    host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
-  if (host.platform === "darwin" && host.arch === "arm64") return true;
-  if (host.platform === "windows" && (x64 || host.arch === "arm64")) return true;
-  return false;
+  return isLosslessPlatformBundled(host.platform, host.arch, targets);
 }
 
 /** 清理本地 ALAC 目录输入:去首尾空白,并剥离 Windows「复制文件地址」带入的一对首尾引号。 */
@@ -325,6 +329,19 @@ onSessionReset(resetPlayback);
 function helperProgram() {
   const x64 =
     host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
+  const known =
+    (host.platform === "windows" && (x64 || host.arch === "arm64")) ||
+    (host.platform === "darwin" && (host.arch === "arm64" || x64)) ||
+    (host.platform === "linux" && x64);
+  if (known && !isHelperPlatformBundled(host.platform, host.arch)) {
+    throw error(
+      "unsupported",
+      tr(
+        "Wrong package for this OS. Install from jdxbb/ypm-plugin-apple-music-jdxb for Apple Silicon Mac or Windows.",
+        "当前安装的是 Linux x64 / Intel Mac 专用包。Apple Silicon Mac 或 Windows 请改用主仓库 jdxbb/ypm-plugin-apple-music-jdxb 安装。",
+      ),
+    );
+  }
   if (host.platform === "windows" && (x64 || host.arch === "arm64"))
     return "bin/amhelper.exe";
   if (host.platform === "darwin" && host.arch === "arm64")
@@ -989,9 +1006,41 @@ export async function amdlAuthStatus(opts = {}) {
   return { base, amdlState, loginProbe, probePending: body.loginProbe === "", startupReason, amdlUrl: body.amdlUrl ?? null };
 }
 
+function openLoginInBrowser(loginUrl) {
+  if (typeof host.openURL !== "function") {
+    diagEvent("auth", "open_url_unavailable", {}, { flush: true });
+    throw Object.assign(
+      error(
+        "setup",
+        "Apple Music could not open the sign-in page in your browser.",
+      ),
+      { diagnostic: "browser_open_unavailable" },
+    );
+  }
+  try {
+    host.openURL(loginUrl);
+  } catch {
+    diagEvent("auth", "open_url_failed", {}, { flush: true });
+    throw Object.assign(
+      error(
+        "setup",
+        "Apple Music could not open the sign-in page in your browser.",
+      ),
+      { diagnostic: "browser_open_failed" },
+    );
+  }
+}
+
+function isWebSignInCancelled(message) {
+  return (
+    /sign-?in window was closed|closed by|window.*clos/i.test(message) ||
+    /(?:user\s+|sign-?in\s+.*|operation\s+)?\bcancell?ed\b/i.test(message)
+  );
+}
+
 /**
  * 登录用:amdl 未登录时用宿主小登录窗(host.webSignIn)打开 sidecar 极简登录页
- * (等 amdl_login cookie),成功后刷新状态。支持 Windows 缺 WebView2 时回退系统浏览器。
+ * (等 amdl_login cookie),成功后刷新状态。支持 Windows 缺 WebView2 或 Linux 缺 WebKitGTK 时回退系统浏览器。
  */
 export async function amdlSignIn() {
   const status = await amdlAuthStatus({ withDeveloperToken: true, syncConfig: true });
@@ -1002,22 +1051,22 @@ export async function amdlSignIn() {
   const loginUrl = `${status.base}/login`;
   const cookiesOf = status.base.replace(/\/[0-9a-f]{32}$/, "");
   if (typeof host.webSignIn !== "function" || webViewUnavailableHost === host) {
-    host.openURL(loginUrl);
+    openLoginInBrowser(loginUrl);
     return { ...status, action: "opened-browser", hostSignInAborted: false };
   }
   try {
     await host.webSignIn({ url: loginUrl, cookiesOf, until: ["amdl_login"] });
   } catch (cause) {
     const message = String(cause?.message ?? cause ?? "");
-    if (/cancel|closed by|window.*clos/i.test(message)) {
+    if (isWebSignInCancelled(message)) {
       return { ...status, action: "cancelled" };
     }
     // 宿主 YesPlayMusic v3.2.0 在 webSignIn 报错时会清空 busy 并递增 gen，
-    // 按宿主实例记住缺 WebView2，后续登录跳过 webSignIn 直走浏览器回退。
+    // 按宿主实例记住缺 WebView（如 WebView2 / WebKitGTK），后续登录跳过 webSignIn 直走浏览器回退。
     webViewUnavailableHost = host;
     diagState({ webViewFallback: "yes" });
     diagEvent("auth", "webview_unavailable_fallback", {}, { flush: true });
-    host.openURL(loginUrl);
+    openLoginInBrowser(loginUrl);
     return { ...status, action: "opened-browser", hostSignInAborted: true };
   }
   const after = await amdlAuthStatus();

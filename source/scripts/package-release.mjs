@@ -1,4 +1,9 @@
-import { digest, releaseInputs, verifyPermissions } from "./release-inputs.mjs";
+import {
+  RELEASE_VARIANTS,
+  digest,
+  releaseInputs,
+  verifyPermissions,
+} from "./release-inputs.mjs";
 import { execFileSync } from "node:child_process";
 import {
   chmod,
@@ -26,8 +31,9 @@ const repositoryUrl =
     : manifest.repository?.url;
 if (
   !/^\d+\.\d+\.\d+$/.test(manifest.version) ||
-  manifest.id !== "jdxb.apple-music" || manifest.author !== "jdxb" ||
-  repositoryUrl !== "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb"
+  manifest.id !== "jdxb.apple-music" ||
+  manifest.author !== "jdxb" ||
+  repositoryUrl !== RELEASE_VARIANTS.primary.repository
 ) {
   throw new Error(
     "Expected a release version, the jdxb.apple-music plugin identity and its release repository URL.",
@@ -37,26 +43,33 @@ if (manifest.main !== "index.mjs" || manifest.icon !== "icon.png") {
   throw new Error("Update the release file list to match the plugin manifest.");
 }
 
-verifyPermissions(manifest.permissions);
-const mode = process.argv[2];
-if (process.argv.length !== 3 || !["--build-local", "--reuse-local", "--baseline-014"].includes(mode)) {
-  throw Error("Choose --build-local, --reuse-local, or --baseline-014");
-}
-if (mode === "--build-local") execFileSync("bash", [join(root, "../scripts/build-local.sh")], { stdio: "inherit" });
+verifyPermissions(manifest.permissions, "primary");
 
-// 0.2.1 批次 C:统一多模式纯 Go amhelper(合并原 amlocal + 原 Node sidecar),
-// 内置双平台补丁版 amdl 引擎(darwin-arm64 + windows-amd64.exe),零 Node.js 运行时依赖。
-const helpers = [
-  "bin/amhelper",
-  "bin/amhelper-macos-x64",
-  "bin/amhelper.exe",
-  "bin/amhelper-linux-x64",
-  "bin/amtranslate",
-  "bin/amtranslate-macos-x64",
-  "helper/amdl/amdl-darwin-arm64",
-  "helper/amdl/amdl-windows-amd64.exe",
-];
-const files = [
+const args = process.argv.slice(2);
+const mode = args[0];
+const targetArg = args[1] ?? "--primary";
+if (
+  args.length < 1 ||
+  args.length > 2 ||
+  !["--build-local", "--reuse-local", "--baseline-014"].includes(mode) ||
+  !["--primary", "--linux-macintel", "--all"].includes(targetArg)
+) {
+  throw Error(
+    "Usage: package-release.mjs <--build-local|--reuse-local|--baseline-014> [--primary|--linux-macintel|--all]",
+  );
+}
+if (mode === "--build-local") {
+  execFileSync("bash", [join(root, "../scripts/build-local.sh")], {
+    stdio: "inherit",
+  });
+}
+
+const variantsToBuild =
+  targetArg === "--all"
+    ? ["primary", "linux-macintel"]
+    : [targetArg === "--linux-macintel" ? "linux-macintel" : "primary"];
+
+const commonFiles = [
   "plugin.json",
   "index.mjs",
   "account.mjs",
@@ -71,6 +84,7 @@ const files = [
   "favorites.mjs",
   "jp-titles.mjs",
   "library.mjs",
+  "lossless-bundle.mjs",
   "lyrics.mjs",
   "lyrics-han.mjs",
   "lyrics-crypto.mjs",
@@ -102,9 +116,8 @@ const files = [
   "locales/th.json",
   "locales/pl.json",
   "locales/nl.json",
-  ...helpers,
 ];
-const name = `${manifest.id}-${manifest.version}.zip`;
+
 async function readHelper(filePath) {
   return readFile(join(plugin, filePath));
 }
@@ -137,58 +150,144 @@ function assertELF(filePath, helper, label) {
   )
     throw new Error(`Expected ${label} ${filePath}`);
 }
-assertPE("bin/amhelper.exe", await readHelper("bin/amhelper.exe"), "a Windows x64 helper");
-assertMachO("bin/amhelper", await readHelper("bin/amhelper"), 0x0100000c, "a macOS arm64 helper");
-assertMachO("bin/amhelper-macos-x64", await readHelper("bin/amhelper-macos-x64"), 0x01000007, "a macOS Intel helper");
-assertELF("bin/amhelper-linux-x64", await readHelper("bin/amhelper-linux-x64"), "a Linux x64 helper");
-assertMachO("amtranslate", await readHelper("bin/amtranslate"), 0x0100000c, "macOS arm64");
-assertMachO("amtranslate-macos-x64", await readHelper("bin/amtranslate-macos-x64"), 0x01000007, "macOS x64");
-assertMachO("helper/amdl/amdl-darwin-arm64", await readHelper("helper/amdl/amdl-darwin-arm64"), 0x0100000c, "a macOS arm64 amdl engine");
-assertPE("helper/amdl/amdl-windows-amd64.exe", await readHelper("helper/amdl/amdl-windows-amd64.exe"), "a Windows x64 amdl engine");
+
+const binaryChecks = {
+  "bin/amhelper.exe": (b) => assertPE("bin/amhelper.exe", b, "a Windows x64 helper"),
+  "bin/amhelper": (b) => assertMachO("bin/amhelper", b, 0x0100000c, "a macOS arm64 helper"),
+  "bin/amhelper-macos-x64": (b) => assertMachO("bin/amhelper-macos-x64", b, 0x01000007, "a macOS Intel helper"),
+  "bin/amhelper-linux-x64": (b) => assertELF("bin/amhelper-linux-x64", b, "a Linux x64 helper"),
+  "bin/amtranslate": (b) => assertMachO("bin/amtranslate", b, 0x0100000c, "macOS arm64 amtranslate"),
+  "bin/amtranslate-macos-x64": (b) => assertMachO("bin/amtranslate-macos-x64", b, 0x01000007, "macOS x64 amtranslate"),
+  "helper/amdl/amdl-darwin-arm64": (b) => assertMachO("helper/amdl/amdl-darwin-arm64", b, 0x0100000c, "a macOS arm64 amdl engine"),
+  "helper/amdl/amdl-windows-amd64.exe": (b) => assertPE("helper/amdl/amdl-windows-amd64.exe", b, "a Windows x64 amdl engine"),
+  "helper/amdl/amdl-linux-amd64": (b) => assertELF("helper/amdl/amdl-linux-amd64", b, "a Linux x64 amdl engine"),
+  "helper/amdl/amdl-darwin-amd64": (b) => assertMachO("helper/amdl/amdl-darwin-amd64", b, 0x01000007, "a macOS Intel amdl engine"),
+};
+
+function patchLosslessBundleModule(source, spec) {
+  const startTag = "// BUNDLE_CONFIG_START";
+  const endTag = "// BUNDLE_CONFIG_END";
+  const startIdx = source.indexOf(startTag);
+  const endIdx = source.indexOf(endTag);
+  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) {
+    throw new Error("lossless-bundle.mjs is missing BUNDLE_CONFIG markers");
+  }
+  const block = [
+    startTag,
+    "export const BUNDLE_CONFIG = Object.freeze({",
+    `  variant: ${JSON.stringify(spec.name)},`,
+    `  repository: ${JSON.stringify(spec.repository)},`,
+    `  helperTargets: Object.freeze(${JSON.stringify([...spec.helperTargets])}),`,
+    `  amdlTargets: Object.freeze(${JSON.stringify([...spec.losslessTargets])}),`,
+    `  amtranslateTargets: Object.freeze(${JSON.stringify([...spec.amtranslateTargets])}),`,
+    "});",
+    endTag,
+  ].join("\n");
+  return source.slice(0, startIdx) + block + source.slice(endIdx + endTag.length);
+}
 
 await mkdir(dist, { recursive: true });
-const work = await mkdtemp(join(dist, ".package-"));
-try {
-  const payload = join(work, "payload");
-  for (const file of files) {
-    const target = join(payload, file);
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(join(plugin, file), target);
+
+for (const variant of variantsToBuild) {
+  const spec = RELEASE_VARIANTS[variant];
+  const helpers = [...spec.binTargets, ...spec.amdlTargets];
+  for (const h of helpers) {
+    const check = binaryChecks[h];
+    if (!check) throw new Error(`Missing binary format assertion for ${h}`);
+    check(await readHelper(h));
   }
-  for (const file of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
-    await copyFile(join(root, file), join(payload, file));
+  const files = [...commonFiles, ...helpers];
+  const name = `${manifest.id}-${manifest.version}${spec.suffix}.zip`;
+  const work = await mkdtemp(join(dist, `.package-${variant}-`));
+  try {
+    const payload = join(work, "payload");
+    for (const file of files) {
+      const target = join(payload, file);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(join(plugin, file), target);
+    }
+    for (const file of ["LICENSE", "THIRD_PARTY_NOTICES.md"]) {
+      await copyFile(join(root, file), join(payload, file));
+    }
+
+    const expectedManifest =
+      variant === "primary"
+        ? manifest
+        : {
+            ...manifest,
+            repository: spec.repository,
+            permissions: {
+              ...manifest.permissions,
+              process: [...spec.processPermissions],
+            },
+          };
+
+    if (variant !== "primary") {
+      verifyPermissions(expectedManifest.permissions, variant);
+      await writeFile(
+        join(payload, "plugin.json"),
+        JSON.stringify(expectedManifest, null, 2) + "\n",
+      );
+      const bundleSrc = await readFile(join(plugin, "lossless-bundle.mjs"), "utf8");
+      await writeFile(
+        join(payload, "lossless-bundle.mjs"),
+        patchLosslessBundleModule(bundleSrc, spec),
+      );
+    }
+
+    if (
+      JSON.stringify(
+        JSON.parse(await readFile(join(payload, "plugin.json"), "utf8")),
+      ) !== JSON.stringify(expectedManifest)
+    ) {
+      throw Error(`Manifest mismatch while packaging variant ${variant}`);
+    }
+
+    const provenance = await releaseInputs(payload, mode, variant);
+    const archive = join(work, name);
+    const entries = [...files, "LICENSE", "THIRD_PARTY_NOTICES.md"].sort();
+    let expanded = 0;
+    for (const file of entries) {
+      const path = join(payload, file);
+      expanded += (await stat(path)).size;
+      await chmod(
+        path,
+        helpers.includes(file) && !file.endsWith(".exe") ? 0o755 : 0o644,
+      );
+      await utimes(path, 946684800, 946684800);
+    }
+    if (expanded > 200 * 1024 ** 2 || entries.length > 5000)
+      throw Error(`YPM unpack limit exceeded for ${variant}`);
+    execFileSync("zip", ["-q", "-X", archive, ...entries], {
+      env: { ...process.env, TZ: "UTC", ZIPOPT: "" },
+      cwd: payload,
+      stdio: "inherit",
+    });
+    execFileSync("unzip", ["-tq", archive], { stdio: "inherit" });
+    const zipBytes = (await stat(archive)).size;
+    if (zipBytes > 50 * 1024 ** 2)
+      throw Error(`YPM ZIP too large for ${variant}: ${zipBytes}`);
+    const zipSha = await digest(archive);
+    const report = name + ".build.json";
+    await writeFile(
+      join(work, report),
+      JSON.stringify(
+        {
+          mode,
+          version: manifest.version,
+          ...provenance,
+          sha256: zipSha,
+        },
+        null,
+        2,
+      ),
+    );
+    await rename(join(work, report), join(dist, report));
+    await rename(archive, join(dist, name));
+    console.log(
+      `dist/${name} (${zipBytes} B / ${(zipBytes / 1024 ** 2).toFixed(2)} MiB, expanded ${(expanded / 1024 ** 2).toFixed(2)} MiB, ${entries.length} files, sha256=${zipSha})`,
+    );
+  } finally {
+    await rm(work, { recursive: true, force: true });
   }
-  if (JSON.stringify(JSON.parse(await readFile(join(payload, "plugin.json"), "utf8"))) !== JSON.stringify(manifest)) {
-    throw Error("Manifest changed while packaging");
-  }
-  const provenance = await releaseInputs(payload, mode);
-  const archive = join(work, name);
-  const entries = [...files, "LICENSE", "THIRD_PARTY_NOTICES.md"].sort();
-  let expanded = 0;
-  for (const file of entries) {
-    const path = join(payload, file);
-    expanded += (await stat(path)).size;
-    await chmod(path, helpers.includes(file) && !file.endsWith(".exe") ? 0o755 : 0o644);
-    await utimes(path, 946684800, 946684800);
-  }
-  if (expanded > 200 * 1024 ** 2 || entries.length > 5000) throw Error("YPM unpack limit exceeded");
-  execFileSync("zip", ["-q", "-X", archive, ...entries], {
-    env: { ...process.env, TZ: "UTC", ZIPOPT: "" },
-    cwd: payload,
-    stdio: "inherit",
-  });
-  execFileSync("unzip", ["-tq", archive], { stdio: "inherit" });
-  if ((await stat(archive)).size > 50 * 1024 ** 2) throw Error("YPM ZIP too large");
-  const report = name + ".build.json";
-  await writeFile(join(work, report), JSON.stringify({
-    mode,
-    version: manifest.version,
-    ...provenance,
-    sha256: await digest(archive),
-  }, null, 2));
-  await rename(join(work, report), join(dist, report));
-  await rename(archive, join(dist, name));
-  console.log(`dist/${name}`);
-} finally {
-  await rm(work, { recursive: true, force: true });
 }

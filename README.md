@@ -7,7 +7,7 @@
 **在 YesPlayMusic 里听 Apple Music 无损与 Hi-Res，看双语逐字歌词。**
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.4"><img src="https://img.shields.io/badge/v0.2.4-22C55E?style=flat-square" alt="v0.2.4"></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.2.5"><img src="https://img.shields.io/badge/v0.2.5-22C55E?style=flat-square" alt="v0.2.5"></a>
   <img src="https://img.shields.io/badge/YesPlayMusic-3.2%2B-1E1B4B?style=flat-square" alt="YesPlayMusic 3.2+">
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-4338CA?style=flat-square" alt="macOS, Windows and Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/AGPL--3.0-64748B?style=flat-square" alt="AGPL-3.0"></a>
@@ -16,9 +16,10 @@
 <p>
   <strong>简体中文</strong> · <a href="README.en.md">English</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>下载 v0.2.4</strong></a>
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.5/jdxb.apple-music-0.2.5.zip"><strong>下载主仓版 v0.2.5（M 芯片 Mac / Win）</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel/releases/download/v0.2.5/jdxb.apple-music-0.2.5-linux-macintel.zip"><strong>下载 Linux / Intel Mac 版 v0.2.5</strong></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="#界面预览">界面预览</a> · <a href="#三步开始听歌">三步上手</a> · <a href="#歌词与-ai-翻译">歌词与 AI</a> · <a href="#常见问题">常见问题</a>
+  <a href="#界面预览">界面预览</a> · <a href="#三步开始听歌">三步上手</a> · <a href="#音质平台支持与验证状态">平台支持</a> · <a href="#歌词与-ai-翻译">歌词与 AI</a> · <a href="#常见问题">常见问题</a>
 </p>
 
 <img src="screenshots/zh-lyrics.webp" width="100%" alt="YesPlayMusic 播放页：周杰伦《等你下课》，显示 Apple Music 歌词与 DeepSeek Flash 双语译文">
@@ -33,7 +34,7 @@
   <tr>
     <td width="50%" valign="top">
       <strong>直接听无损和 Hi-Res</strong><br>
-      支持高质量（AAC）、无损（最高 24bit/48kHz）和高解析度无损（最高 24bit/192kHz，默认）。在 <strong>Mac（Apple Silicon）和 Windows（x64 / ARM64）</strong> 上装好登录就能听，不用折腾任何额外环境。
+      支持高质量（AAC）、无损（最高 24bit/48kHz）和高解析度无损（最高 24bit/192kHz，默认）。按你的系统选对安装链接后，在 <strong>Mac（Apple Silicon / Intel）、Windows（x64 / ARM64）和 Linux（x64）</strong> 上均可内置开箱即用，不用折腾外部环境。
     </td>
     <td width="50%" valign="top">
       <strong>外语歌自动配双语歌词</strong><br>
@@ -97,19 +98,40 @@
 
 需要 [YesPlayMusic 桌面版](https://github.com/qier222/YesPlayMusic/blob/main/README.zh-CN.md) 3.2.0 或更高版本，以及有订阅权限的 Apple Music 账号。
 
-### 1. 安装插件
+### 1. 按你的系统选择对应链接安装
 
-打开 YesPlayMusic：**设置 → 插件 → 安装插件 → 从链接安装**，粘贴下方链接：
+因 YesPlayMusic 单个插件压缩包有 **50 MiB 上限**，本插件拆分为两个独立的 GitHub 分发仓库，以完整内置各平台的无损引擎。请在 YesPlayMusic 中进入 **设置 → 插件 → 安装插件 → 从链接安装**，**按你的电脑系统复制对应的仓库链接**：
 
-```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
-```
+- **macOS（Apple Silicon / M1–M4 芯片）& Windows（x64 / ARM64）** — 主仓库：
+  ```text
+  https://github.com/jdxbb/ypm-plugin-apple-music-jdxb
+  ```
+- **Linux（x64）& macOS（Intel 芯片）** — Linux / Intel Mac 专用仓库：
+  ```text
+  https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel
+  ```
 
-如果链接无法识别，改用安装包直链：
+<details>
+<summary>如果仓库链接无法识别，改用安装包直链（或手动下载 .zip 导入）</summary>
 
-```text
-https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip
-```
+- **macOS（Apple Silicon）& Windows（x64 / ARM64）**：
+  ```text
+  https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.5/jdxb.apple-music-0.2.5.zip
+  ```
+- **Linux（x64）& macOS（Intel）**：
+  ```text
+  https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel/releases/download/v0.2.5/jdxb.apple-music-0.2.5-linux-macintel.zip
+  ```
+
+> **提示**：通过「粘贴仓库链接」或「下载 `.zip` 从本地导入」安装时，宿主都会识别对应仓库地址以支持后续自动更新；**不建议粘贴 `.zip` 网页直链**（YesPlayMusic 不会对 `.zip` 网页直链检查更新）。
+
+</details>
+
+#### 开启自动更新
+
+安装完成后，在 **设置 → 插件 → Apple Music（jdxb）** 打开 **自动更新** 开关即可：
+- 宿主会记住你安装时使用的仓库（主仓或 Linux / Intel Mac 专用仓），后续发新版本且未新增权限时，会**自动跟踪你当前平台对应的仓库静默更新**，不会跨平台装错包。
+- 如果你是 **Linux x64 / Intel Mac 老用户**，此前安装过主仓库旧版，改贴专用仓库链接覆盖安装时，宿主会提示「不同来源替换」并清空该插件旧配置与登录态，重新开启「运行本机程序」并登录一次即可。
 
 ### 2. 先打开权限、保存，再登录
 
@@ -118,7 +140,8 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jd
 
 接着点击左侧栏头像切到 **Apple Music（jdxb）**，点 **登录** 输入 Apple ID（按提示输入两步验证码）即可。
 - 登录成功后，弹窗里会自动显示账号连通和当前音质检测结果（比如 `ALAC 96kHz/24bit ✓`，自动按你的账号商店区匹配测试曲），随后自动关闭。
-- 如果精简版 Windows 打不开登录窗，插件会自动用系统浏览器打开登录页；登录后若界面还没刷新，再点一次「登录」即可。
+- 如果精简版 Windows 缺 WebView2 或 Linux 缺 WebKitGTK 导致打不开内嵌登录窗，插件会自动用系统默认浏览器打开登录页；登录完成后若界面还没刷新，再点一次「登录」即可。
+- **Linux 宿主系统依赖提示**：YesPlayMusic 桌面版在 Linux 下播放音频需要 `libmpv2`（旧发行版 `libmpv1`），内嵌登录弹窗需要 WebKitGTK（如 Ubuntu 24.04+ 的 `libwebkitgtk-6.0-4` 或旧版 `libwebkit2gtk-4.1-0`）；缺少 WebKitGTK 不影响使用，插件会自动改走系统浏览器完成无损登录。
 - 如果账号使用通行密钥无法走密码登录，可以在插件设置填入 `music.apple.com` 的 `media-user-token` Cookie 后点「测试连接」作为备用登录（该方式仅支持 AAC，不走在线无损）。
 
 ### 3. 开启双语歌词
@@ -134,17 +157,21 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jd
 
 ---
 
-## 音质与平台说明
+## 音质、平台支持与验证状态
 
-| 你的设备 | 在线无损 / Hi-Res | 本地无损（ALAC） | 歌词翻译 |
-| --- | :---: | :---: | --- |
-| **Mac（Apple Silicon / M 芯片）** | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI |
-| **Windows（x64 / ARM64）** | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + 联网 + 可选 AI |
-| **Mac（Intel）** | 使用 AAC 256kbps | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI |
-| **Linux（x64）** | 使用 AAC 256kbps | 支持 | 平台译文 + 联网 + 可选 AI |
+| 你的设备 | 推荐安装源 | 在线无损 / Hi-Res | 本地无损（ALAC） | 歌词翻译 | 当前验证状态 |
+| --- | --- | :---: | :---: | --- | --- |
+| **Mac（Apple Silicon / M 芯片）** | 主仓库 | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI | **已实机验证**（YesPlayMusic 3.2.0 / Sonara 实机全链路通过） |
+| **Windows（ARM64）** | 主仓库 | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + 联网 + 可选 AI | **已实机验证**（Win11 ARM64 实机验证原生 ARM64 与 x64 版宿主） |
+| **Windows（x64）** | 主仓库 | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + 联网 + 可选 AI | **部分验证 / 待独立物理机复测**（已在 Win11 ARM64 下通过 x64 模拟层实测，尚未在独立 x86_64 物理机复测） |
+| **Mac（Intel / x64）** | Linux / Intel Mac 专用仓 | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + macOS 本地/联网 + 可选 AI | **未在物理 Intel Mac 实机实验**（已完成 Rosetta 2 随包二进制启动冒烟与离线全套测试，欢迎实机反馈） |
+| **Linux（x64 / amd64）** | Linux / Intel Mac 专用仓 | 支持（最高 24bit/192kHz） | 支持 | 平台译文 + 联网 + 可选 AI | **未在真实 Linux 桌面宿主机实机实验**（已完成 Linux x86_64 容器随包二进制启动冒烟与离线全套测试，欢迎实机反馈） |
+| **Linux（ARM64）** | — | 暂不支持播放 | 暂不支持播放 | 仅浏览/歌词 | **未支持**（暂无 ARM64 助手二进制，点歌会提示不支持） |
+| **iOS / Android 移动端** | — | 暂不支持 | 暂不支持 | 暂不支持 | **未支持**（本插件仅面向桌面端） |
 
 - **三档音质**：默认为 **高解析度无损（最高 192kHz）**，没有 Hi-Res 音源的歌会自动降到无损或 AAC；想省流量可切 **高质量（AAC）**。
 - **想知道自己账号能不能播无损**：在插件设置点 **测试连接**，会自动按你的账号商店区匹配测试曲实测当前档位并给出结果（约 1 秒，不播声音）。
+- **如果在 Linux x64 / Intel Mac 误装了主仓库版**：依然可以正常浏览、找词、走网页登录并听 **AAC 256kbps** 和本地 ALAC，但没有在线无损；换成上面的「Linux / Intel Mac 专用仓库」即可获得在线无损与 Hi-Res。
 
 ---
 
@@ -207,8 +234,8 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jd
 
 | 遇到什么情况 | 怎么解决 |
 | --- | --- |
-| 能搜索，但点歌播不了 | 检查是否已打开 **运行本机程序** 并点过 **保存**；Windows 用户顺便看一下 Windows Defender 或杀软有没有拦截插件目录里的 `.exe` 文件 |
-| 无损档播不出或变成了 AAC | 先确认是在打开 **运行本机程序** 并点 **保存** 后登录的（若之前走过网页登录，请退出后重新登录），再在插件设置点 **测试连接** 查看原因；如提示设备授权上限（`3058`），请在 Apple 音乐桌面端核对电脑授权数量（最多 5 台电脑）及账户关联设备，必要时取消旧授权后重新授权当前电脑 |
+| 能搜索，但点歌播不了 | 检查是否已打开 **运行本机程序** 并点过 **保存**；Windows 用户顺便看一下 Windows Defender 或杀软有没有拦截插件目录里的 `.exe` 文件；Linux 用户确认已安装 `libmpv2` 且为 x86_64 架构 |
+| 无损档播不出或变成了 AAC | ① 确认安装的是对应系统的仓库版本（Linux x64 / Intel Mac 须使用专用仓库）；② 确认是在打开 **运行本机程序** 并点 **保存** 后登录的（若之前走过网页登录，请退出后重新登录）；③ 在插件设置点 **测试连接** 查看原因；如提示设备授权上限（`3058`），请在 Apple 音乐桌面端核对电脑授权数量（最多 5 台电脑）及账户关联设备，必要时取消旧授权后重新授权当前电脑 |
 | 歌词只有原文，看不到译文 | 去 YesPlayMusic 的 **设置 → 通用**，确认 **歌词来源** 选了 **Apple Music（jdxb）**、**显示内容** 选了 **原文＋译文**；Windows/Linux 端在插件设置里不要选「仅本地翻译（macOS 15+）」 |
 | 填了 AI Key，但歌词没走 AI | 说明这首歌在网易云/QQ 等平台已经有现成译文，插件会优先用现成的，帮你省钱；换一首冷门外语歌就能看到 AI 标注 |
 | Windows 更新或卸载时提示文件被占用 | 切到其他音乐源或重启一下 YesPlayMusic 再操作 |
@@ -219,7 +246,7 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jd
 
 - 开启多源找词和联网翻译时，插件会向对应的歌词或翻译服务发送歌名或待译文本；如果不想访问第三方，把歌词模式改为「仅官方歌词」并关闭自动翻译即可。
 - 收听记录同步默认开启，可在插件设置中关闭；AI API Key 仅保存在本机配置文件中。
-- 实际使用插件（搜索或听歌）时，每天最多发送一次匿名活跃统计（仅含随机安装编号、插件版本和系统类型），不包含账号、令牌、歌单、歌曲或歌词，也不记录 IP。
+- 实际使用插件（浏览、搜索、找词或听歌）时，每天最多发送一次匿名活跃统计（仅含随机安装编号、插件版本和系统类型），不包含账号、令牌、歌单、歌曲或歌词，也不记录 IP。
 - 插件会在本地数据目录自动维护一份去隐私诊断日志 `files/feedback-log.txt`（仅含版本、系统、非敏感设置与脱敏错误码，不含账号、令牌、密钥或本机路径），仅保存在本机不自动上传，反馈问题时可按需直接附带。
 
 ---
@@ -229,7 +256,8 @@ https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jd
 <p>如果这个插件对你有帮助，欢迎在仓库右上角点一个 <strong>Star</strong> 支持一下，也方便后续查看更新。</p>
 
 <p>
-  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.4/jdxb.apple-music-0.2.4.zip"><strong>下载 v0.2.4</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/download/v0.2.5/jdxb.apple-music-0.2.5.zip"><strong>下载主仓版 v0.2.5</strong></a> ·
+  <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel/releases/download/v0.2.5/jdxb.apple-music-0.2.5-linux-macintel.zip"><strong>下载 Linux / Intel Mac 版 v0.2.5</strong></a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases">全部版本</a> ·
   <a href="https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/issues">问题反馈</a> ·
   <a href="LICENSE">AGPL-3.0</a> ·

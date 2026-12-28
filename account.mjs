@@ -19,7 +19,7 @@ const sessionKey = "appleMusicAccount";
 const profileKey = "appleMusicProfile";
 const signedOutManualKey = "appleMusicSignedOutManualToken";
 const versionCacheKey = "appleMusicPluginCacheVersion";
-export const pluginCacheVersion = "0.2.4";
+export const pluginCacheVersion = "0.2.5";
 export const ALL_DATA_CACHE_ROOTS = [
   "home",
   "browse",

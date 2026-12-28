@@ -2,6 +2,7 @@ import { catalogStorefront, parseMusicLink } from "./catalog.mjs";
 import { accountStorefront, error, hasSession, publicCatalog } from "./account.mjs";
 import { personalStation, songStation } from "./browse.mjs";
 import { diagEvent, diagState, flushDiag } from "./diag.mjs";
+import { BUNDLE_VARIANT, normalizePlatformArch } from "./lossless-bundle.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 import { noteActive } from "./stats.mjs";
 
@@ -91,7 +92,14 @@ async function tierReport(settings, deadline = Date.now() + 22000) {
     return head + " — " + host.t("AAC tier does not use the lossless engine.");
   }
   if (!onlineLosslessSupported()) {
-    return head + " ✗ " + host.t("Online lossless is not supported on this platform; playback uses AAC.");
+    const normArch = normalizePlatformArch(host?.arch);
+    const altHint =
+      BUNDLE_VARIANT === "primary" &&
+      (host?.platform === "linux" || host?.platform === "darwin") &&
+      normArch === "x64"
+        ? " (Linux x64 / macOS Intel lossless repo: jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel)"
+        : "";
+    return head + " ✗ " + host.t("Online lossless is not supported on this platform; playback uses AAC.") + altHint;
   }
   const remaining = deadline - Date.now();
   if (remaining < 3000) {

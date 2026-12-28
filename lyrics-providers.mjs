@@ -4,6 +4,7 @@
 //   kugou.go, kugoufallback.go, soda.go, sodasuggest.go, kuwo.go, migu.go,
 //   migumrc.go, deezer.go, lrclib.go, sourcefallback.go, translate_google.go, translate.go.
 
+import { isTranslatePlatformBundled } from "./lossless-bundle.mjs";
 import { toSimplified } from "./lyrics-han.mjs";
 import { lyricsFetch, resetNetGuardForTest } from "./net-guard.mjs";
 import {
@@ -2517,6 +2518,7 @@ function groupTextsByScript(texts) {
 
 function onDeviceHelperCommand() {
   if (typeof host?.spawn !== "function" || host?.platform !== "darwin") return "";
+  if (!isTranslatePlatformBundled(host.platform, host.arch)) return "";
   if (host.arch === "arm64") return "bin/amtranslate";
   if (host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64") {
     return "bin/amtranslate-macos-x64";

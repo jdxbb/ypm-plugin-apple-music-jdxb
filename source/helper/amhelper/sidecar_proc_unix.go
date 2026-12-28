@@ -21,11 +21,6 @@ func ensureAmdlExecutable(bin string) {
 	}
 }
 
-func configureAmdlCmd(cmd *exec.Cmd) {
-	// No special process creation flags required on Unix.
-	_ = cmd
-}
-
 type amdlJobHandle struct{}
 
 func attachAmdlJob(cmd *exec.Cmd) *amdlJobHandle {

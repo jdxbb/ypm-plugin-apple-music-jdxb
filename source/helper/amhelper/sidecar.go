@@ -2027,7 +2027,7 @@ var (
 	diagURLRe      = regexp.MustCompile(`(?i)https?://\S+`)
 	diagEmailRe    = regexp.MustCompile(`[A-Za-z0-9._%+\-*]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	diagJWTRe      = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	diagUnixPathRe = regexp.MustCompile(`/(?:Users|home)/[^\s"'<>]+`)
+	diagUnixPathRe = regexp.MustCompile(`/(?:Users|var/home|home|root|run/user)/[^\s"'<>]+`)
 	diagWinPathRe  = regexp.MustCompile(`[A-Za-z]:\\Users\\[^\s"'<>]+`)
 	diagSecretRe   = regexp.MustCompile(`(?i)\b(?:bearer|token|secret|password|cookie|authorization|media-user-token)\s*[:=]\s*[^\s,;"]+`)
 	diagCodeNumRe  = regexp.MustCompile(`(?i)\b(?:failureType|errorCode|status|HTTP)["'\s:=]+(-?\d{3,6})\b`)

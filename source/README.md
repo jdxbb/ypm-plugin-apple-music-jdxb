@@ -6,6 +6,12 @@
 
 这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
+## 0.2.5 双仓库分发与 Linux x64 / macOS Intel 在线无损 / Dual-repository distribution & Linux x64 / Intel Mac lossless
+
+因 YesPlayMusic 3.2.0 单 ZIP 下载上限 `50 MiB` 且自动更新固定拉取最新 Release 的首个 `.zip`，0.2.5 起通过两个独立仓库同步分发：主仓库（`ypm-plugin-apple-music-jdxb`）内置 `amdl-darwin-arm64` + `amdl-windows-amd64.exe`，副仓库（`ypm-plugin-apple-music-jdxb-linux-macintel`）内置 `amdl-linux-amd64` + `amdl-darwin-amd64`。四平台引擎均由 `source/scripts/build-amdl.sh` 在上游 `amdl v2.7.0`（commit `40515b6`）上离线叠加 `source/patches/amdl-media-user-token.{patch,go}` 与 `source/patches/amdl-auth-errors.patch` 交叉编译；统一纯 Go 助手（`source/helper/amhelper/`）新增 `sidecar_proc_linux.go`（`Pdeathsig: SIGTERM` 防强杀孤儿）与 `sidecar_proc_darwin.go` 并扩展 Linux 路径脱敏；插件侧新增单源变体开关 `lossless-bundle.mjs` 与错包拦截。两份发行包的完整文件与输入摘要见 [主仓构建摘要](jdxb.apple-music-0.2.5.zip.build.json) 与 [副仓构建摘要](jdxb.apple-music-0.2.5-linux-macintel.zip.build.json)。
+
+Starting with 0.2.5, distribution is split into two repositories (primary for Apple Silicon & Windows; `ypm-plugin-apple-music-jdxb-linux-macintel` for Linux x64 & Intel Mac) to stay under YesPlayMusic's 50 MiB ZIP cap while preserving per-platform auto-updates. All four patched `amdl v2.7.0` binaries are built via `source/scripts/build-amdl.sh`; `source/helper/amhelper/` adds Linux `Pdeathsig: SIGTERM` orphan protection (`sidecar_proc_linux.go`) and expanded Unix path scrubbing. See [primary build manifest](jdxb.apple-music-0.2.5.zip.build.json) and [Linux / Intel Mac build manifest](jdxb.apple-music-0.2.5-linux-macintel.zip.build.json).
+
 ## 0.2.4 跨区自检与重试、扩展授权错误直传及统一去隐私日志 / Cross-region probe, expanded auth diagnostics & privacy-safe feedback log
 
 本版在 `source/patches/` 新增 `amdl-auth-errors.patch`、`amdl-auth-errors_test.go` 与 `amdl-cooldown_test.go`，由 `source/scripts/build-amdl.sh` 在上游 amdl v2.7.0（commit `40515b6`）上叠加补丁离线编译双平台引擎（直传 `3058`/`3006`/`3062`/`3046`/`3076`/`3077`/`5113`/`-1002`/`-29004`、`amd_clock_rejected` 及单账号本地冷却分类）；同步更新统一纯 Go 助手源码（`source/helper/amhelper/`，新增跨区等价自检、`/apple-music/diag` 白名单脱敏聚合与登录页 17 语言诊断）及插件模块（含新增 `diag.mjs`）。各平台产物和全部输入文件的 SHA-256 见 [0.2.4 构建摘要](jdxb.apple-music-0.2.4.zip.build.json)。

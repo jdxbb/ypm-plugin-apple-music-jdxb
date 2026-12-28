@@ -225,7 +225,40 @@ func TestAmdlBinaryResolution(t *testing.T) {
 		t.Fatalf("windows/arm64 fallback got %q, want %q", got, winBin)
 	}
 	if got := resolveAmdlBinaryFor("linux", "amd64", sidecarConfig{}, exeMac); got != "" {
-		t.Fatalf("linux/amd64 got %q, want empty", got)
+		t.Fatalf("linux/amd64 without binary got %q, want empty", got)
+	}
+	if got := resolveAmdlBinaryFor("darwin", "amd64", sidecarConfig{}, exeMac); got != "" {
+		t.Fatalf("darwin/amd64 without binary got %q, want empty", got)
+	}
+
+	// Secondary distribution bundle layout (Linux x64 + macOS Intel).
+	altRoot := t.TempDir()
+	altBinDir := filepath.Join(altRoot, "bin")
+	altAmdlDir := filepath.Join(altRoot, "helper", "amdl")
+	if err := os.MkdirAll(altBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(altAmdlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linuxBin := filepath.Join(altAmdlDir, "amdl-linux-amd64")
+	intelBin := filepath.Join(altAmdlDir, "amdl-darwin-amd64")
+	_ = os.WriteFile(linuxBin, []byte("linux"), 0o755)
+	_ = os.WriteFile(intelBin, []byte("intel"), 0o755)
+	exeLinux := filepath.Join(altBinDir, "amhelper-linux-x64")
+	exeIntel := filepath.Join(altBinDir, "amhelper-macos-x64")
+
+	if got := resolveAmdlBinaryFor("linux", "amd64", sidecarConfig{}, exeLinux); got != linuxBin {
+		t.Fatalf("linux/amd64 got %q, want %q", got, linuxBin)
+	}
+	if got := resolveAmdlBinaryFor("darwin", "amd64", sidecarConfig{}, exeIntel); got != intelBin {
+		t.Fatalf("darwin/amd64 got %q, want %q", got, intelBin)
+	}
+	if got := resolveAmdlBinaryFor("darwin", "arm64", sidecarConfig{}, exeIntel); got != "" {
+		t.Fatalf("darwin/arm64 on alt bundle got %q, want empty", got)
+	}
+	if got := resolveAmdlBinaryFor("linux", "arm64", sidecarConfig{}, exeLinux); got != "" {
+		t.Fatalf("linux/arm64 got %q, want empty", got)
 	}
 }
 
@@ -1244,7 +1277,7 @@ func TestHandleDiagSanitizesSidecarAndAmdlLogs(t *testing.T) {
 	// Seed sidecar.log with accidental sensitive patterns to verify defense-in-depth scrubbing.
 	sidecarRaw := strings.Join([]string{
 		"[2026-12-27T10:00:00Z] amdlProbe 1721458367 result=alac 120ms level=hires rate=96000 bits=24",
-		"[2026-12-27T10:01:00Z] err /Users/alice/secret/path C:\\Users\\bob\\doc a***@example.com https://cdn.apple.com/a?sig=SUPERSECRET token=MYSECRET",
+		"[2026-12-27T10:01:00Z] err /Users/alice/secret/path /var/home/carol/.config /root/.cache/amdl /run/user/1000/ypm C:\\Users\\bob\\doc a***@example.com https://cdn.apple.com/a?sig=SUPERSECRET token=MYSECRET",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(cacheDir, "sidecar.log"), []byte(sidecarRaw), 0o600); err != nil {
 		t.Fatal(err)
@@ -1273,7 +1306,7 @@ func TestHandleDiagSanitizesSidecarAndAmdlLogs(t *testing.T) {
 	rawBody, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	bodyStr := string(rawBody)
-	for _, forbidden := range []string{"alice", "bob", "example.com", "SUPERSECRET", "MYSECRET", "acc-999", "amdl.db", "https://"} {
+	for _, forbidden := range []string{"alice", "carol", "/root/", "/run/user/", "bob", "example.com", "SUPERSECRET", "MYSECRET", "acc-999", "amdl.db", "https://"} {
 		if strings.Contains(bodyStr, forbidden) {
 			t.Fatalf("diag endpoint leaked sensitive token %q: %s", forbidden, bodyStr)
 		}

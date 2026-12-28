@@ -38,6 +38,8 @@ const inputs = [
   "../helper/amhelper/sidecar_cbcs.go",
   "../helper/amhelper/sidecar_mp4.go",
   "../helper/amhelper/sidecar_proc_unix.go",
+  "../helper/amhelper/sidecar_proc_linux.go",
+  "../helper/amhelper/sidecar_proc_darwin.go",
   "../helper/amhelper/sidecar_proc_windows.go",
   "../helper/amhelper/login-page.html",
   "../helper/amhelper/internal/fairplay/decrypt.go",
@@ -93,18 +95,99 @@ const network = [
   "xfverse.fun"
 ];
 
-export function verifyPermissions(permissions) {
-  const programs = ["bin/amhelper", "bin/amhelper-macos-x64", "bin/amhelper.exe", "bin/amhelper-linux-x64"];
-  if (!isDeepStrictEqual(permissions.process, [
-    ...programs,
-    "bin/amtranslate",
-    "bin/amtranslate-macos-x64",
-    "/bin/chmod",
-  ]) ||
+export const RELEASE_VARIANTS = Object.freeze({
+  primary: Object.freeze({
+    name: "primary",
+    repository: "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
+    suffix: "",
+    processPermissions: Object.freeze([
+      "bin/amhelper",
+      "bin/amhelper-macos-x64",
+      "bin/amhelper.exe",
+      "bin/amhelper-linux-x64",
+      "bin/amtranslate",
+      "bin/amtranslate-macos-x64",
+      "/bin/chmod",
+    ]),
+    binTargets: Object.freeze([
+      "bin/amhelper",
+      "bin/amhelper-macos-x64",
+      "bin/amhelper.exe",
+      "bin/amhelper-linux-x64",
+      "bin/amtranslate",
+      "bin/amtranslate-macos-x64",
+    ]),
+    amdlTargets: Object.freeze([
+      "helper/amdl/amdl-darwin-arm64",
+      "helper/amdl/amdl-windows-amd64.exe",
+    ]),
+    pinnedPaths: Object.freeze([
+      "bin/amtranslate",
+      "bin/amtranslate-macos-x64",
+      "mygo-playback.mjs",
+    ]),
+    losslessTargets: Object.freeze([
+      "darwin/arm64",
+      "windows/x64",
+      "windows/arm64",
+    ]),
+    helperTargets: Object.freeze([
+      "darwin/arm64",
+      "darwin/x64",
+      "windows/x64",
+      "windows/arm64",
+      "linux/x64",
+    ]),
+    amtranslateTargets: Object.freeze([
+      "darwin/arm64",
+      "darwin/x64",
+    ]),
+  }),
+  "linux-macintel": Object.freeze({
+    name: "linux-macintel",
+    repository: "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel",
+    suffix: "-linux-macintel",
+    processPermissions: Object.freeze([
+      "bin/amhelper-macos-x64",
+      "bin/amhelper-linux-x64",
+      "bin/amtranslate-macos-x64",
+      "/bin/chmod",
+    ]),
+    binTargets: Object.freeze([
+      "bin/amhelper-macos-x64",
+      "bin/amhelper-linux-x64",
+      "bin/amtranslate-macos-x64",
+    ]),
+    amdlTargets: Object.freeze([
+      "helper/amdl/amdl-linux-amd64",
+      "helper/amdl/amdl-darwin-amd64",
+    ]),
+    pinnedPaths: Object.freeze([
+      "bin/amtranslate-macos-x64",
+      "mygo-playback.mjs",
+    ]),
+    losslessTargets: Object.freeze([
+      "linux/x64",
+      "darwin/x64",
+    ]),
+    helperTargets: Object.freeze([
+      "linux/x64",
+      "darwin/x64",
+    ]),
+    amtranslateTargets: Object.freeze([
+      "darwin/x64",
+    ]),
+  }),
+});
+
+export function verifyPermissions(permissions, variant = "primary") {
+  const spec = RELEASE_VARIANTS[variant];
+  if (!spec) throw Error(`Unknown release variant: ${variant}`);
+  if (!isDeepStrictEqual(permissions.process, [...spec.processPermissions]) ||
     !isDeepStrictEqual(Object.keys(permissions).sort(), ["network", "player", "process"]) ||
     !isDeepStrictEqual(permissions.player, ["state"]) ||
     !isDeepStrictEqual(permissions.network, network)) {
-    throw Error("Unexpected release permissions");
+    throw Error(`Unexpected release permissions for variant ${variant}`);
   }
 }
 
@@ -131,6 +214,8 @@ const targetFiles = targets.map(([file]) => "bin/" + file);
 const amdlTargets = [
   "helper/amdl/amdl-darwin-arm64",
   "helper/amdl/amdl-windows-amd64.exe",
+  "helper/amdl/amdl-linux-amd64",
+  "helper/amdl/amdl-darwin-amd64",
 ];
 
 export async function buildLocal({ helperOnly = false } = {}) {
@@ -186,35 +271,48 @@ export async function buildLocal({ helperOnly = false } = {}) {
   }
 }
 
-export async function releaseInputs(payload, mode) {
+function pickKeys(obj, keys) {
+  const out = {};
+  for (const k of keys) out[k] = obj?.[k];
+  return out;
+}
+
+export async function releaseInputs(payload, mode, variant = "primary") {
+  const spec = RELEASE_VARIANTS[variant];
+  if (!spec) throw Error(`Unknown release variant: ${variant}`);
   const unifiedArtifacts = [
-    "bin/amhelper",
-    "bin/amhelper.exe",
-    "bin/amhelper-linux-x64",
-    "bin/amhelper-macos-x64",
-    "bin/amtranslate",
-    "bin/amtranslate-macos-x64",
-    ...amdlTargets,
+    ...spec.binTargets,
+    ...spec.amdlTargets,
     "mygo-playback.mjs",
   ];
   const saved = JSON.parse(await readFile(receipt, "utf8"));
+  // Verify the full local build receipt against workspace inputs and all 4-platform binaries.
   verifyBuild(saved, {
     sources: await hashes(root, inputs),
-    targets: await hashes(payload, targetFiles),
-    amdl: await hashes(payload, amdlTargets),
+    targets: await hashes(root, targetFiles),
+    amdl: await hashes(root, amdlTargets),
   });
+  // Verify every binary staged into this variant's payload matches the verified receipt.
+  if (
+    !isDeepStrictEqual(pickKeys(saved.targets, spec.binTargets), await hashes(payload, spec.binTargets)) ||
+    !isDeepStrictEqual(pickKeys(saved.amdl, spec.amdlTargets), await hashes(payload, spec.amdlTargets))
+  ) {
+    throw Error(`Payload binaries do not match local-build.json for variant ${variant}`);
+  }
   if (mode === "--baseline-014") {
     const archive = join(root, "dist/jdxb.apple-music-0.1.14.zip");
     const sha256 = await digest(archive);
     if (sha256 !== "399bd43f39af1613c0e66feace896b2f7a578e5c12cb42bdadf9562bfe842efe") throw Error("Invalid baseline");
     // Pin amtranslate* and mygo-playback.mjs byte-for-byte against 0.1.14 baseline;
     // unified Go amhelper* and patched amdl binaries are verified via local-build.json + SHA-256 provenance.
-    const pinnedPaths = ["bin/amtranslate", "bin/amtranslate-macos-x64", "mygo-playback.mjs"];
-    for (const path of pinnedPaths) {
+    for (const path of spec.pinnedPaths) {
       const bytes = execFileSync("unzip", ["-p", archive, path], { maxBuffer: 16 * 1024 * 1024 });
       if (!bytes.equals(await readFile(join(payload, path)))) throw Error("Baseline mismatch: " + path);
     }
     return {
+      variant,
+      repository: spec.repository,
+      losslessTargets: [...spec.losslessTargets],
       baseline: sha256,
       local: saved,
       unifiedHelperSources: saved.sources,
@@ -232,6 +330,9 @@ export async function releaseInputs(payload, mode) {
     throw Error("Unexpected playback bundle changes");
   }
   return {
+    variant,
+    repository: spec.repository,
+    losslessTargets: [...spec.losslessTargets],
     local: saved,
     platforms: targets,
     community: "52f53bfb2994ea98f9c3d0c0fa1d6429a91ff94e",

@@ -2,8 +2,10 @@
 // Strictly excludes tokens, cookies, API keys, emails, account IDs, user profile info,
 // local filesystem paths, signed URLs, search queries, playlist/track titles, and lyrics text.
 
+import { BUNDLE_VARIANT, isLosslessPlatformBundled } from "./lossless-bundle.mjs";
+
 export const FEEDBACK_LOG_FILE = "feedback-log.txt";
-export const DIAG_VERSION = "0.2.4";
+export const DIAG_VERSION = "0.2.5";
 
 const MAX_EVENTS = 500;
 const MAX_SIDECAR_LINES = 200;
@@ -49,7 +51,7 @@ export function scrubDiagText(raw, maxLen = 220) {
   s = s.replace(/https?:\/\/\S+/gi, "<url>");
   s = s.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<jwt>");
   s = s.replace(/[A-Za-z0-9._%+\-*]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<email>");
-  s = s.replace(/\/(?:Users|home)\/[^\s"'<>]+/g, "<path>");
+  s = s.replace(/\/(?:Users|var\/home|home|root|run\/user)\/[^\s"'<>]+/g, "<path>");
   s = s.replace(/[A-Za-z]:\\Users\\[^\s"'<>]+/g, "<path>");
   s = s.replace(/\b(?:bearer|token|secret|password|cookie|authorization|api[_-]?key|media-user-token)\s*[:=]\s*[^\s,;"]+/gi, "<redacted>");
   s = s.replace(/\s+/g, " ").trim();
@@ -160,15 +162,12 @@ function buildHeaderSnapshot() {
     readSettingSafe("siliconflowApiKey").trim() ? "siliconflow" : "",
   ].filter(Boolean).join(",") || "none";
 
-  const x64 = arch === "amd64" || arch === "x64" || arch === "x86_64";
-  const losslessCapable =
-    (platform === "darwin" && arch === "arm64") ||
-    (platform === "windows" && (x64 || arch === "arm64"));
+  const losslessCapable = isLosslessPlatformBundled(platform, arch);
 
   const lines = [
     "=== Apple Music Plugin Feedback Log (Privacy-Safe / No Account Secrets) ===",
     `Generated: ${new Date().toISOString()}`,
-    `Plugin: jdxb.apple-music v${DIAG_VERSION}`,
+    `Plugin: jdxb.apple-music v${DIAG_VERSION} (bundle=${scrubDiagText(BUNDLE_VARIANT, 24)})`,
     `Platform: ${scrubDiagText(platform, 24)}/${scrubDiagText(arch, 24)} | UI Language: ${scrubDiagText(lang, 24)} | OnlineLosslessSupported: ${losslessCapable ? "yes" : "no"}`,
     `Account: signedIn=${signedIn ? "yes" : "no"} source=${sessionSource} storefront=${accountSf} storefrontSetting=${scrubDiagText(sfSetting, 16)} manualToken=${hasManualToken}`,
     `Playback: audioPolicy=${resolvedPolicy} (raw=${scrubDiagText(rawPolicy || "default", 16)}) localAlacDir=${hasLocalDir} listeningHistory=${scrubDiagText(listeningHistory, 16)}`,

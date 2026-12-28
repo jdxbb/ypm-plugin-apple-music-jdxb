@@ -176,6 +176,20 @@ you may not use these files except in compliance with the License.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 ````
 
+## 0.2.4–0.2.5 开发包 · 2026-12-28（四平台补丁版 `amdl v2.7.0` 与双仓库分发）
+
+- **补丁清单（基于上游 `AMDL-Web/apple-music-downloader` `v2.7.0`，commit `40515b6`，AGPL-3.0）**：
+  1. `patches/amdl-media-user-token.patch` + `patches/amdl-media-user-token.go`：新增只读回环端点 `GET /api/v1/amdl/media-user-token`，供插件复用 `amdl` 登录态；
+  2. `patches/amdl-auth-errors.patch`（含单测 `amdl-auth-errors_test.go`、`amdl-cooldown_test.go`）：在播放解析拒绝错误中透传结构化脱敏 `details.cause`（区分 `apple_3058` / `device_cooldown` / `no_playback_account` / `session_expired` / `reauth_required` / `subscription_inactive` / `3006` / `3062` / `3046` / `3076` / `3077` / `5113` / `-1002` / `-29004` / `amd_clock_rejected`），不透传自由文本或账号信息。
+- **四平台补丁版 `amdl v2.7.0` 构建产物**（Go 1.27.5、`CGO_ENABLED=0`、`-trimpath`、`-ldflags="-s -w -buildid="`、离线 `GOPROXY=off`，见 `scripts/build-amdl.sh`，完整溯源见各 Release 附带的 `.build.json` 与主仓库 `source/`）：
+  - **主仓库包（`ypm-plugin-apple-music-jdxb`）随附**：
+    - `helper/amdl/amdl-darwin-arm64`（macOS Apple Silicon，SHA-256 `4c982c4131bff51d234ab422dbc23c579b1da1f1ece2c82820c8b3dc88fb8016`）；
+    - `helper/amdl/amdl-windows-amd64.exe`（Windows x64 / ARM64 Prism 模拟层，SHA-256 `6a05a52549dd733baf193ba69053095a9b4d39e4d13b38bdfd7f6c081e43152b`）。
+  - **Linux / Intel Mac 专用仓库包（`ypm-plugin-apple-music-jdxb-linux-macintel`）随附**：
+    - `helper/amdl/amdl-linux-amd64`（Linux x86-64 静态链接 ELF，SHA-256 `a4112ba41e88f55102ecaef19a633bab7cabbb70d853511012b513cf282499bf`）；
+    - `helper/amdl/amdl-darwin-amd64`（macOS Intel x86-64 Mach-O，SHA-256 `37dac0690ee5ef0fef010318931bba8cd13b13d4a8b563a6a115a83b6e3ba9ba`）。
+- **统一纯 Go 多模式助手（`bin/amhelper*`）**：在 `0.2.1` 基础上补充跨区音质探测、去隐私聚合端点 `/apple-music/diag`、Unix `+x` 自修复以及 Linux `Pdeathsig` 防孤儿进程，源码与构建清单均随主仓库 AGPL-3.0 `source/` 提供。
+
 ## 0.2.1 开发包 · 2026-12-26
 
 - **统一纯 Go 多模式播放助手（`bin/amhelper*`）**：基于 MyGo Apple Music `b5e4f25` `helper/`（AGPL-3.0-only，依赖 `github.com/Eyevinn/mp4ff v0.64.0`，MIT 许可），在 `helper/amhelper/` 内合并了原只读本地 ALAC 目录服务（原 `helper/local.go`）、个人上传启动孤儿 `.part` 清理，以及原 Node sidecar 全部逻辑（CBCS AES-128-CBC 解密、fMP4 解析与渐进式 MP4 封装、内嵌自研 `login-page.html` 与 `amdl` 子进程托管，Windows 隐藏子进程窗口）。不再分发独立的 `bin/amlocal*`、`bin/amserver` 或 `helper/server/*.js`，运行零 Node.js 依赖；构建工具链 Go 1.27.5、`CGO_ENABLED=0`、`-trimpath`、`-ldflags="-s -w -buildid="`。

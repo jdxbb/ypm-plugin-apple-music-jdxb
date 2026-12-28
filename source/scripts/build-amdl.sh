@@ -45,7 +45,7 @@ build_target() {
   shasum -a 256 "$out_dir/$name"
 }
 
-target="${1:-windows}"
+target="${1:-all}"
 case "$target" in
   windows)
     build_target windows amd64 amdl-windows-amd64.exe
@@ -53,12 +53,28 @@ case "$target" in
   darwin)
     build_target darwin arm64 amdl-darwin-arm64
     ;;
-  all)
+  darwin-x64)
+    build_target darwin amd64 amdl-darwin-amd64
+    ;;
+  linux)
+    build_target linux amd64 amdl-linux-amd64
+    ;;
+  primary)
     build_target darwin arm64 amdl-darwin-arm64
     build_target windows amd64 amdl-windows-amd64.exe
     ;;
+  linux-macintel)
+    build_target linux amd64 amdl-linux-amd64
+    build_target darwin amd64 amdl-darwin-amd64
+    ;;
+  all)
+    build_target darwin arm64 amdl-darwin-arm64
+    build_target windows amd64 amdl-windows-amd64.exe
+    build_target linux amd64 amdl-linux-amd64
+    build_target darwin amd64 amdl-darwin-amd64
+    ;;
   *)
-    echo "Usage: $0 [windows|darwin|all]" >&2
+    echo "Usage: $0 [windows|darwin|darwin-x64|linux|primary|linux-macintel|all]" >&2
     exit 1
     ;;
 esac
