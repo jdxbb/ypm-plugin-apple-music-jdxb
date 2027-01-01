@@ -83,7 +83,7 @@ const DEEZER_JWT_FALLBACK_TTL_MS = 5 * 60 * 1000;
 const DEEZER_JWT_RENEW_MARGIN_MS = 45 * 1000;
 const DEEZER_JWT_FAIL_COOLDOWN_MS = 60 * 1000;
 
-export const TRANSLATE_TOTAL_BUDGET_MS = 5000;
+export const TRANSLATE_TOTAL_BUDGET_MS = 5500;
 const ON_DEVICE_TRANSLATE_TIMEOUT_MS = 4000;
 const ON_DEVICE_SKIP_COOLDOWN_MS = 30 * 60 * 1000;
 const ON_DEVICE_TIMEOUT_COOLDOWN_MS = 2 * 60 * 1000;
@@ -574,15 +574,20 @@ async function fetchNeteaseLyricBundle(songId, signal = null) {
       const rawLrc = path.includes("/v1?") ? neteaseV1LyricLines(r?.lrc?.lyric ?? "") : String(r?.lrc?.lyric ?? "");
       const rawTr = path.includes("/v1?") ? neteaseV1LyricLines(r?.tlyric?.lyric ?? "") : String(r?.tlyric?.lyric ?? "");
       const rawYrc = String(r?.yrc?.lyric ?? "");
+      const rawYtlrc = path.includes("/v1?")
+        ? neteaseV1LyricLines(r?.ytlrc?.lyric ?? "")
+        : String(r?.ytlrc?.lyric ?? "");
       const lrc = decodeLyricEntities(normalizeLyricText(stripNeteaseEscapedApostrophes(rawLrc)));
       const tr = decodeLyricEntities(normalizeLyricText(stripNeteaseEscapedApostrophes(rawTr)));
       const yrc = rawYrc.includes("[")
         ? yrcMergeWhitespaceTokens(decodeLyricEntities(normalizeLyricText(stripNeteaseEscapedApostrophes(rawYrc))))
         : "";
+      const ytlrc = decodeLyricEntities(normalizeLyricText(stripNeteaseEscapedApostrophes(rawYtlrc)));
       return {
         lrc,
         tr,
         yrc,
+        ytlrc,
         pureMusic: Boolean(r?.pureMusic) || isInstrumentalPlaceholderLyric(lrc),
         uncollected: Boolean(r?.uncollected),
       };
@@ -606,12 +611,49 @@ function countSungTranslationHits(lines, speakers) {
   return hits;
 }
 
+function fillMissingTranslationLRC(lines, trLrc, slackMs = 250) {
+  if (!Array.isArray(lines) || !lines.length || !trLrc) return lines;
+  const missingIndices = [];
+  const missingLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]?.translation?.trim()) continue;
+    missingIndices.push(i);
+    missingLines.push(lines[i]);
+  }
+  if (!missingLines.length) return lines;
+
+  const attached = attachTranslationLRC(missingLines, trLrc, slackMs);
+  let changed = false;
+  const attachedByIndex = new Map(missingIndices.map((index, pos) => [index, attached[pos]]));
+  const filled = lines.map((line, index) => {
+    const translation = attachedByIndex.get(index)?.translation;
+    if (!translation?.trim()) return line;
+    changed = true;
+    return { ...line, translation };
+  });
+  return changed ? filled : lines;
+}
+
 // Port of Lyrimuse lyricstimeline.go (rehangLRCOnYRC + remapLRCTimestamps) & App 700ms nearestText:
 // NetEase YRC and LRC/tlyric often have a 0.5-2.0s timeline offset relative to each other.
-// Remap tlyric from LRC timeline onto YRC timeline via LCS text alignment so zero translations drop!
-function attachTrToYRCLines(yrcLines, sourceLrc, trLrc) {
-  if (!trLrc || !yrcLines.length) return { lines: yrcLines, tr: trLrc, lrc: linesToLRC(yrcLines) };
+// Remap tlyric from LRC timeline onto YRC timeline via LCS text alignment, then use ytlrc only
+// to fill rows that are still missing a translation.
+function attachTrToYRCLines(yrcLines, sourceLrc, trLrc, fallbackTrLrc = "") {
+  if (!yrcLines.length) return { lines: yrcLines, tr: trLrc, lrc: linesToLRC(yrcLines) };
   const yrcLrc = linesToLRC(yrcLines);
+  const fillFallback = (attached) => {
+    const lines = fillMissingTranslationLRC(attached.lines, fallbackTrLrc, 250);
+    return {
+      lines,
+      tr: linesTranslationsToLRC(lines) || attached.tr,
+      lrc: attached.lrc,
+    };
+  };
+
+  if (!trLrc) {
+    return fillFallback({ lines: yrcLines, tr: "", lrc: yrcLrc });
+  }
+
   const speakers = lyricSpeakerLabels(yrcLrc);
   // First try direct 250ms attachment (fast path when YRC and LRC share exact timestamps).
   const direct = attachTranslationLRC(yrcLines, trLrc, 250);
@@ -622,7 +664,7 @@ function attachTrToYRCLines(yrcLines, sourceLrc, trLrc) {
     if (ok && remapped) {
       const viaLcs = attachTranslationLRC(yrcLines, remapped, 150);
       if (countSungTranslationHits(viaLcs, speakers) > directHits) {
-        return { lines: viaLcs, tr: linesTranslationsToLRC(viaLcs) || remapped, lrc: yrcLrc };
+        return fillFallback({ lines: viaLcs, tr: linesTranslationsToLRC(viaLcs) || remapped, lrc: yrcLrc });
       }
     }
   }
@@ -631,9 +673,9 @@ function attachTrToYRCLines(yrcLines, sourceLrc, trLrc) {
   const wide = attachTranslationLRC(yrcLines, trLrc, 700);
   const wideHits = countSungTranslationHits(wide, speakers);
   if (wideHits >= directHits + 2 || (directHits > 0 && wideHits >= Math.ceil(directHits * 1.15))) {
-    return { lines: wide, tr: linesTranslationsToLRC(wide) || trLrc, lrc: yrcLrc };
+    return fillFallback({ lines: wide, tr: linesTranslationsToLRC(wide) || trLrc, lrc: yrcLrc });
   }
-  return { lines: direct, tr: linesTranslationsToLRC(direct) || trLrc, lrc: yrcLrc };
+  return fillFallback({ lines: direct, tr: linesTranslationsToLRC(direct) || trLrc, lrc: yrcLrc });
 }
 
 async function buildNeteaseCandidateFromRanked(ranked, query, signal = null) {
@@ -663,6 +705,7 @@ async function buildNeteaseCandidateFromRanked(ranked, query, signal = null) {
     durationSecs: primary.candDur,
     lyrics: bundle.lrc,
     tr: bundle.tr,
+    ytlrc: bundle.ytlrc,
     trLang: bundle.tr ? "zh" : "",
     yrc: bundle.yrc,
     hasWordTiming: false,
@@ -671,13 +714,16 @@ async function buildNeteaseCandidateFromRanked(ranked, query, signal = null) {
   const yrcLines = candidate.yrc ? parseYRC(candidate.yrc) : [];
   if (yrcLines.length >= 3) {
     candidate.hasWordTiming = true;
-    const attached = attachTrToYRCLines(yrcLines, candidate.lyrics, candidate.tr);
+    const attached = attachTrToYRCLines(yrcLines, candidate.lyrics, candidate.tr, candidate.ytlrc);
     candidate.lines = attached.lines;
     candidate.lyrics = attached.lrc;
     candidate.tr = attached.tr;
   } else {
     candidate.lines = parseLRC(candidate.lyrics, candidate.tr);
+    candidate.lines = fillMissingTranslationLRC(candidate.lines, candidate.ytlrc, 250);
+    candidate.tr = linesTranslationsToLRC(candidate.lines) || candidate.tr;
   }
+  candidate.trLang = candidate.tr ? "zh" : "";
   return candidate;
 }
 
@@ -898,6 +944,167 @@ async function qqSmartboxSearch(term, signal = null) {
   return [];
 }
 
+// QQ can index the same artist in a different writing system from Apple. We
+// never turn that into a global artist alias. It is admitted only after the
+// recording itself has an exact title, compatible duration, and a unique album
+// or recording anchor in this QQ response.
+function qqArtistScriptKinds(value) {
+  const text = String(value ?? "");
+  const kinds = new Set();
+  if (/\p{Script=Latin}/u.test(text)) kinds.add("latin");
+  if (/\p{Script=Han}/u.test(text)) kinds.add("han");
+  if (/\p{Script=Hiragana}|\p{Script=Katakana}/u.test(text)) kinds.add("kana");
+  if (/\p{Script=Hangul}/u.test(text)) kinds.add("hangul");
+  if (/\p{Script=Cyrillic}/u.test(text)) kinds.add("cyrillic");
+  if (/\p{Script=Arabic}/u.test(text)) kinds.add("arabic");
+  if (/\p{Script=Thai}/u.test(text)) kinds.add("thai");
+  return kinds;
+}
+
+function qqArtistScriptsDiffer(candidateArtists, localArtists) {
+  // Featured artists can use a third script and should not hide the primary
+  // artist's cross-language signal. The first artist is the one used by QQ's
+  // search and by the local query, so compare that pair only.
+  const candidate = Array.isArray(candidateArtists) ? candidateArtists.find(Boolean) ?? "" : candidateArtists;
+  const local = Array.isArray(localArtists) ? localArtists.find(Boolean) ?? "" : localArtists;
+  const candidateKinds = qqArtistScriptKinds(candidate);
+  const localKinds = qqArtistScriptKinds(local);
+  if (!candidateKinds.size || !localKinds.size) return false;
+  for (const kind of candidateKinds) {
+    if (localKinds.has(kind)) return false;
+  }
+  return true;
+}
+
+function qqComparableAlbum(value) {
+  return normLoose(stripDashVersionTail(stripParens(String(value ?? ""))));
+}
+
+function qqAlbumMatchScore(candidateAlbum, localAlbum) {
+  const base = albumMatchScore(candidateAlbum, localAlbum);
+  const candidate = qqComparableAlbum(candidateAlbum);
+  const local = qqComparableAlbum(localAlbum);
+  if (!candidate || !local) return base;
+  if (candidate === local) return Math.max(base, 30);
+  if (candidate.includes(local) || local.includes(candidate)) return Math.max(base, 20);
+  return base;
+}
+
+function qqComparableTitle(value) {
+  return normLoose(stripParens(stripDashVersionTail(String(value ?? ""))));
+}
+
+function qqSearchCandidateMetadata(item, title, album, durationSecs) {
+  if (!lyricTitleAccepted(item.name, title)) return false;
+  if (versionTagsRejected(title, album, durationSecs, item.name, item.album, item.durationSecs)) return false;
+  return sourceDurationFits(durationSecs, item.durationSecs);
+}
+
+function qqDurationDelta(item, durationSecs) {
+  if (!durationSecs || durationSecs <= 0 || !item?.durationSecs || item.durationSecs <= 0) return Infinity;
+  return Math.abs(item.durationSecs - durationSecs);
+}
+
+function qqRecordingKey(item) {
+  return [
+    qqComparableTitle(item?.name),
+    qqComparableAlbum(item?.album),
+    Number.isFinite(item?.durationSecs) ? Math.round(item.durationSecs) : 0,
+    normLoose(Array.isArray(item?.artists) ? item.artists.join("/") : item?.artists),
+  ].join("|");
+}
+
+function qqCrossScriptAlbumEvidence(item, items, title, album, durationSecs) {
+  const peers = items.filter((peer) =>
+    qqSearchCandidateMetadata(peer, title, album, durationSecs) && qqAlbumMatchScore(peer.album, album) >= 20,
+  );
+  const groups = new Map();
+  for (const peer of peers) {
+    const key = qqRecordingKey(peer);
+    if (!groups.has(key)) groups.set(key, { item: peer, order: items.indexOf(peer) });
+  }
+  if (groups.size <= 1) return true;
+  if (durationSecs <= 0) return false;
+
+  const ranked = [...groups.values()].sort((a, b) => {
+    const delta = qqDurationDelta(a.item, durationSecs) - qqDurationDelta(b.item, durationSecs);
+    return delta || a.order - b.order;
+  });
+  const best = ranked[0];
+  if (best.item !== item || qqDurationDelta(best.item, durationSecs) > 1) return false;
+
+  // QQ reports whole seconds. When two releases differ only by the rounded
+  // duration, retain QQ's own result order as the final tie-breaker. A clearly
+  // closer duration can win even if it appears later in the response.
+  const nextDelta = qqDurationDelta(ranked[1].item, durationSecs);
+  if (nextDelta - qqDurationDelta(best.item, durationSecs) <= 0.1) {
+    return best.order === Math.min(...ranked.map((entry) => entry.order));
+  }
+  return true;
+}
+
+function qqHasStrongAlbumCandidate(items, title, album, durationSecs) {
+  return items.some((item) =>
+    qqSearchCandidateMetadata(item, title, album, durationSecs) && qqAlbumMatchScore(item.album, album) >= 20,
+  );
+}
+
+function qqHasDirectArtistCandidate(items, title, album, durationSecs, localArtists) {
+  return items.some((item) =>
+    qqSearchCandidateMetadata(item, title, album, durationSecs) &&
+    lyricSourceArtistMatches(item.artists, localArtists),
+  );
+}
+
+function qqArtistMatchesWithEvidence(item, items, { title, album, durationSecs, localArtists }) {
+  if (lyricSourceArtistMatches(item.artists, localArtists)) return true;
+  if (!qqArtistScriptsDiffer(item.artists, localArtists)) return false;
+
+  if (qqComparableTitle(item.name) !== qqComparableTitle(title)) return false;
+
+  // Cross-script artist names alone cannot distinguish common titles.
+  // Require album evidence stronger than a substring and two measured lengths.
+  if (!Number.isFinite(durationSecs) || !Number.isFinite(item.durationSecs)
+      || qqDurationDelta(item, durationSecs) > 2) return false;
+  const local = qqComparableAlbum(album);
+  if (!local || !qqComparableAlbum(item.album)) return false;
+  if (local !== qqComparableAlbum(item.album) && albumMatchScore(item.album, album) < 20) return false;
+  return qqCrossScriptAlbumEvidence(item, items, title, album, durationSecs);
+}
+
+function mergeQQSearchItems(...lists) {
+  const byKey = new Map();
+  for (const list of lists) {
+    for (const item of list ?? []) {
+      const key = item.mid || String(item.id);
+      if (!key) continue;
+      const previous = byKey.get(key);
+      if (!previous) {
+        byKey.set(key, item);
+      } else {
+        byKey.set(key, {
+          ...previous,
+          id: previous.id || item.id,
+          mid: previous.mid || item.mid,
+          album: previous.album || item.album,
+          durationSecs: previous.durationSecs || item.durationSecs,
+          artists: previous.artists?.length ? previous.artists : item.artists,
+        });
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+
+async function qqSearchMerged(term, signal = null) {
+  if (!term || signal?.aborted) return [];
+  const [sbItems, cpItems] = await Promise.all([
+    qqSmartboxSearch(term, signal),
+    qqClientSearch(term, signal),
+  ]);
+  return mergeQQSearchItems(cpItems, sbItems);
+}
+
 // Port of Lyrimuse qqfallback.go qqLyricDownload (fast, no session required, returns QRC + Chinese trans!).
 async function fetchQQLyricDownload(songId, signal = null) {
   if (!songId || songId <= 0 || signal?.aborted) return null;
@@ -1086,44 +1293,36 @@ export async function fetchQQCandidate(query, { signal = null } = {}) {
   const simpArtist = toSimplified(artist);
   const searchTerm = [simpArtist, simpTitle].filter(Boolean).join(" ").trim();
 
-  // Run smartbox (fast, reliable, includes numeric id!) and shc client_search_cp in parallel.
-  const [sbItems, cpItems] = await Promise.all([
-    qqSmartboxSearch(searchTerm, signal),
-    qqClientSearch(searchTerm, signal),
-  ]);
-  if (signal?.aborted) return null;
-
-  const byKey = new Map();
-  for (const it of [...cpItems, ...sbItems]) {
-    const key = it.mid || String(it.id);
-    if (!key) continue;
-    const prev = byKey.get(key);
-    if (!prev) {
-      byKey.set(key, it);
-    } else {
-      // Merge richer fields (cpItems has album & duration, smartbox has numeric id).
-      byKey.set(key, {
-        ...prev,
-        id: prev.id || it.id,
-        mid: prev.mid || it.mid,
-        album: prev.album || it.album,
-        durationSecs: prev.durationSecs || it.durationSecs,
-      });
-    }
-  }
-  const items = [...byKey.values()];
-  if (!items.length) return null;
-
   const localArtists = query.artists ?? (artist ? [artist] : []);
   const durationSecs = durationSecsOf(query);
+  let items = await qqSearchMerged(searchTerm, signal);
+  if (signal?.aborted) return null;
+
+  // A Latin artist name can make QQ return an empty or unrelated set. Retry
+  // once with the cleaned title when there is no direct artist match and no
+  // strong album anchor. The retry stays inside this provider and reuses the
+  // caller's signal and deadline.
+  if (
+    simpTitle &&
+    simpTitle !== searchTerm &&
+    (!items.length || (
+      !qqHasDirectArtistCandidate(items, title, query.album, durationSecs, localArtists) &&
+      !qqHasStrongAlbumCandidate(items, title, query.album, durationSecs)
+    ))
+  ) {
+    const titleItems = await qqSearchMerged(simpTitle, signal);
+    if (signal?.aborted) return null;
+    items = mergeQQSearchItems(items, titleItems);
+  }
+
+  if (!items.length) return null;
+
   const ranked = [];
   for (const it of items) {
-    if (!lyricTitleAccepted(it.name, title)) continue;
-    if (!lyricSourceArtistMatches(it.artists, localArtists)) continue;
-    if (versionTagsRejected(title, query.album, durationSecs, it.name, it.album, it.durationSecs)) continue;
-    if (!sourceDurationFits(durationSecs, it.durationSecs)) continue;
+    if (!qqSearchCandidateMetadata(it, title, query.album, durationSecs)) continue;
+    if (!qqArtistMatchesWithEvidence(it, items, { title, album: query.album, durationSecs, localArtists })) continue;
     let score = normLoose(it.name) === normLoose(title) ? 60 : 35;
-    score += albumMatchScore(it.album, query.album);
+    score += qqAlbumMatchScore(it.album, query.album);
     if (it.id > 0) score += 5;
     if (durationSecs > 0 && it.durationSecs > 0) {
       score += Math.round((1 - Math.abs(it.durationSecs - durationSecs) / Math.max(it.durationSecs, durationSecs)) * 40);

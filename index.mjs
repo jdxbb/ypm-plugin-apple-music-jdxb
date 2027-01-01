@@ -2,17 +2,19 @@ import { catalogStorefront, parseMusicLink } from "./catalog.mjs";
 import { accountStorefront, error, hasSession, publicCatalog } from "./account.mjs";
 import { personalStation, songStation } from "./browse.mjs";
 import { diagEvent, diagState, flushDiag } from "./diag.mjs";
-import { BUNDLE_VARIANT, normalizePlatformArch } from "./lossless-bundle.mjs";
-import { isCatalogSong, isLibrarySong } from "./models.mjs";
+import { BUNDLE_VARIANT, normalizePlatformArch, notifyPlatformOnce } from "./lossless-bundle.mjs";
+import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
+import { isCatalogSong, isLibrarySong, toTracks } from "./models.mjs";
 import { noteActive } from "./stats.mjs";
 
 import { signIn as accountSignIn, signOut as accountSignOut, signInWithToken, testConnection as accountConnection } from "./account.mjs";
 export { account, profile } from "./account.mjs";
-export { album, artist, followedArtists, library, playlist, playlists } from "./library.mjs";
+export { album, artist, followedArtists, library, playlist, playlists, search } from "./library.mjs";
 export { addToPlaylist, createPlaylist, deletePlaylist, movePlaylistTrack, removeFromPlaylist, renamePlaylist } from "./playlists.mjs";
-export { search, similar, suggest } from "./catalog.mjs";
+export { similar, suggest } from "./catalog.mjs";
 export { browse, home, hotSearches, recent, station } from "./browse.mjs";
-export { dislike, liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
+export { dislike, followArtist, liked, isLiked, like, saveAlbum, savePlaylist } from "./favorites.mjs";
+import { refreshLyrics } from "./lyrics.mjs";
 export { lookupLyrics, lyrics } from "./lyrics.mjs";
 export { playback } from "./lyrics.mjs";
 export { scrobble } from "./activity.mjs";
@@ -24,12 +26,14 @@ import {
   beginAuthSidecarUse,
   clearLosslessSkip,
   endAuthSidecarUse,
+  helperProgram,
   isAmdlSignInCurrent,
   markSidecarRetained,
   normalizeAlacDirectory,
   onlineLosslessSupported,
   probeTier,
   playbackNotice,
+  playbackPermissionDenied,
   refreshSong,
   sanitizeLosslessDetail,
   resolvePolicy,
@@ -47,12 +51,30 @@ function tr(en, zh) {
   return zh && /^zh/i.test(host?.language?.() ?? "") ? zh : en;
 }
 
+async function confirmSignInWithoutPlayback() {
+  try {
+    const confirmed = await host.ui.dialog({
+      title: host.t("Permission to run local programs is off"),
+      message: host.t(
+        "Both AAC and lossless playback require this permission.\n\n1. Open Plugin Settings and enable “Run local programs”.\n2. Click Save first. Don’t sign in yet.\n3. Reopen Plugin Settings and click Sign In.\n\nIf you sign in now, you can browse your library, but you won’t be able to play music.",
+      ),
+      cancelText: host.t("Enable first"),
+      confirmText: host.t("Sign in anyway"),
+    });
+    return confirmed === true;
+  } catch {
+    console.log("[lossless] stage=permission_notice result=unavailable");
+    return false;
+  }
+}
+
 /**
  * 设置弹窗「测试连接」:账号连通性 + **后台音质档位自检**(0.1.19 B1.5)。
  * 档位自检不弹窗、不播放,只返回文字结果:按账号地区匹配测试曲经 amdl resolve
  * 快速探测当前所选档位实际到手的参数并判定是否匹配。
  */
 export async function testConnection({ settings = {} } = {}) {
+  void notifyPlatformOnce();
   const deadline = Date.now() + 26000; // 严守宿主 30s CallTimeout，留足余量避免覆盖账号成功结果
   let ok;
   try {
@@ -88,6 +110,11 @@ async function tierReport(settings, deadline = Date.now() + 22000) {
       ? host.t("Lossless (up to 48kHz)")
       : host.t("High Quality (AAC)");
   const head = host.t(" Quality check:") + " " + label;
+  try {
+    helperProgram();
+  } catch (cause) {
+    return head + " ✗ " + cause.message;
+  }
   if (mode === "aac") {
     return head + " — " + host.t("AAC tier does not use the lossless engine.");
   }
@@ -146,17 +173,19 @@ async function tierReport(settings, deadline = Date.now() + 22000) {
 /**
  * 登录(0.1.19 一次登录):amdl 设备登录(极简登录页小弹窗)产出的 media-user-token
  * 直接作为插件账号会话(source:"amdl")——一次登录同时得到账号会话与在线无损解密。
- * 手工 mediaUserToken 设置优先走原路径;缺 WebView2 时回退系统浏览器打开 /login 并
- * 在保持 sidecar 存活的同时轮询等待就绪;amdl 后端不可用时回退原有网页账号登录。
+ * 登录前先检查当前包的本机助手权限。手工 mediaUserToken 设置和不支持在线无损的包
+ * 仍走各自原路径;缺 WebView2 时回退系统浏览器打开 /login 并在保持 sidecar 存活的同时轮询等待就绪。
  */
 export async function signIn() {
   const manual = String(host.setting("mediaUserToken") ?? "").trim();
-  if (!manual && onlineLosslessSupported()) {
-    const epoch = beginAmdlSignIn();
+  const epoch = beginAmdlSignIn();
+  const engineLogin = !manual && onlineLosslessSupported();
+  const tier = resolvePolicy(host.setting("audioPolicy"));
+  let fallback = "";
+  if (engineLogin) {
     let keepSidecar = false;
     let stage = "engine_status";
-    let fallback = "engine_down";
-    const tier = resolvePolicy(host.setting("audioPolicy"));
+    fallback = "engine_down";
     console.log(`[lossless] stage=login_start tier=${tier}`);
     diagEvent("auth", "login_start", { tier, route: "engine" }, { flush: true });
     beginAuthSidecarUse();
@@ -176,7 +205,7 @@ export async function signIn() {
       }
       const hostAborted = Boolean(result.hostSignInAborted);
       if (result.action === "opened-browser") {
-        const promptText = host.t("Complete Apple Music sign-in in the browser window that just opened.");
+        const promptText = host.t("Complete Apple Music sign-in in the login window.");
         try {
           host.signInPrompt?.({ text: promptText });
         } catch {
@@ -197,7 +226,7 @@ export async function signIn() {
         } else if (waited.amdlState === "cancelled") {
           throw error("signIn", "Apple Music sign-in was cancelled.");
         } else {
-          throw error("signIn", "Apple Music sign-in was not completed in the browser.");
+          throw error("signIn", host.t("Apple Music sign-in was not completed in the login window."));
         }
       }
       if (result.action === "ready" || result.action === "signed-in") {
@@ -234,7 +263,7 @@ export async function signIn() {
           // 会话与 amdl 登录态均已保存，提示用户再点一次「登录」即可立刻同步界面状态。
           try {
             host.ui?.toast?.(
-              host.t("Signed in via browser. Click Sign In again if the app still shows signed out."),
+              host.t("Sign-in complete. Click Sign In again if needed."),
             );
           } catch {
             /* 忽略不支持 ui.toast 的宿主 */
@@ -263,18 +292,25 @@ export async function signIn() {
       if (!keepSidecar) stopAuthSidecar();
     }
     if (!isAmdlSignInCurrent(epoch)) return null;
+  } else if (playbackPermissionDenied()) {
+    fallback = "process_denied";
+  } else {
+    void notifyPlatformOnce();
+  }
+  // Ask once per click, before token verification or opening web sign-in.
+  if (fallback === "process_denied") {
+    const confirmed = await confirmSignInWithoutPlayback();
+    if (!isAmdlSignInCurrent(epoch)) return null;
+    if (!confirmed) throw error("signIn", "Apple Music sign-in was cancelled.");
+  }
+  if (engineLogin) {
     console.log(`[lossless] stage=login_route action=web reason=${fallback} tier=${tier}`);
     diagEvent("auth", "login_web_fallback", { reason: fallback, tier }, { flush: true });
-    if (tier !== "aac") {
-      const text = fallback === "process_denied"
-        ? tr(
-          "Enable Run native programs in settings and save first. Opening web sign-in (AAC only).",
-          "请先在设置中允许运行本机程序并保存。将打开网页登录，仅用于 AAC 播放。",
-        )
-        : tr(
-          "Lossless sign-in incomplete. Opening web sign-in (AAC only).",
-          "无损登录未完成。将打开网页登录，仅用于 AAC 播放。",
-        );
+    if (tier !== "aac" && fallback !== "process_denied") {
+      const text = tr(
+        "Lossless sign-in incomplete. Opening sign-in window (AAC only).",
+        "无损登录未完成，将打开登录窗口，仅用于 AAC 播放。",
+      );
       try {
         if (typeof host.ui?.toast === "function") host.ui.toast(text);
         else if (typeof host.signInPrompt === "function") host.signInPrompt({ text });
@@ -314,8 +350,8 @@ export async function signOut() {
   try {
     if (!await amdlLogout()) {
       host.ui?.toast?.(tr(
-        "Plugin signed out. Engine sign-out is unconfirmed. Check the account before switching.",
-        "插件已退出，但未确认无损引擎已退出。请先核对账号再切换。",
+        "Plugin signed out. Engine status unconfirmed. Check before switching.",
+        "插件已退出。引擎状态未确认，请先核对。",
       ));
     }
   } catch {
@@ -393,9 +429,11 @@ export function trackMenu({ track }) {
       items.push({ id: "copy-alac-name", title: host.t("Copy ALAC filename") });
     }
     items.push({ id: "refresh-source", title: host.t("Refresh audio source") });
+    items.push({ id: "refresh-lyrics", title: host.t("Refresh lyrics") });
     items.push({ id: detailsAction, title: host.t("Song details") });
   } else if (isLibrarySong(track.id)) {
     items.push({ id: "refresh-source", title: host.t("Refresh audio source") });
+    items.push({ id: "refresh-lyrics", title: host.t("Refresh lyrics") });
   }
   if (hasSession()) {
     items.push({ id: stationAction, title: host.t("Play Your Station") });
@@ -414,22 +452,57 @@ export function trackMenu({ track }) {
   return items;
 }
 
+async function trackIsCurrentlyPlaying(track) {
+  if (typeof host?.player?.current !== "function") return false;
+  try {
+    const snapshot = await host.player.current();
+    const current = snapshot?.track;
+    if (!snapshot?.playing || !current) return false;
+    return String(current.id ?? "") === String(track?.id ?? "") &&
+      (!track?.source || !current.source || current.source === track.source);
+  } catch {
+    return false;
+  }
+}
+
 export async function menuAction({ id, track }) {
   if (isCatalogSong(track.id) && id === "copy-alac-name") {
     return { copy: track.id + ".m4a" };
   }
   if ((isCatalogSong(track.id) || isLibrarySong(track.id)) && id === "refresh-source") {
-    refreshSong(track.id);
+    await refreshSong(track.id);
     diagEvent("stream", "refresh_source", { id: isLibrarySong(track.id) ? "upload" : track.id });
     host.cache.invalidate("stream/" + track.id);
     return { toast: host.t("Source refreshed. Replay the song.") };
+  }
+  if ((isCatalogSong(track.id) || isLibrarySong(track.id)) && id === "refresh-lyrics") {
+    const wasPlaying = await trackIsCurrentlyPlaying(track);
+    const evicted = refreshLyrics(track);
+    diagEvent("lyrics", "refresh_lyrics", { id: isLibrarySong(track.id) ? "upload" : track.id, evicted });
+    const toast = wasPlaying
+      ? host.t("Lyrics refreshed. Switch songs and replay.")
+      : host.t("Lyrics refreshed. Replay it.");
+    return { toast };
   }
   if (isCatalogSong(track.id) && id === detailsAction) {
     const link = parseMusicLink(track.url);
     const storefront = link?.storefront || accountStorefront() || catalogStorefront();
     const response = await publicCatalog(`/v1/catalog/${storefront}/songs/${track.id}?include=albums`);
-    const song = response?.data?.[0];
+    let song = response?.data?.[0];
     if (!song) throw error("unavailable", "This Apple Music item is unavailable.");
+    const displayTracks = toTracks([song], storefront, 1200);
+    await localizeJapaneseTrackTitles(displayTracks, storefront);
+    const displayTrack = displayTracks[0];
+    if (displayTrack?.name) {
+      song = {
+        ...song,
+        attributes: {
+          ...song.attributes,
+          name: displayTrack.name,
+          albumName: displayTrack.album?.name || song.attributes?.albumName,
+        },
+      };
+    }
     const title = (song.attributes?.name || track.name || host.t("Song details")).slice(0, 80);
     const message = formatSongDetails(song) || host.t("No additional metadata available.");
     if (typeof host.ui?.dialog === "function") {

@@ -1,9 +1,12 @@
+import { BUNDLE_VARIANT, notifyPlatformOnce } from "./lossless-bundle.mjs";
+
 // 匿名使用统计:真实使用插件时按北京时间自然日(00:00 UTC+8)每天最多成功上报一次心跳
-// (仅匿名安装 ID、插件版本、平台);同日升级到新版本时允许补报一次以刷新版本分布。
+// (仅匿名安装 ID、插件版本、平台与安装仓库);同日升级到新版本或切换仓库时允许补报一次。
 // 仅 2xx 成功响应后落盘当日标记，网络异常按 10 分钟内存退避避免锁死全天；
 // 失败静默、不阻塞任何功能，不发送账号、令牌、Cookie、歌曲、歌词或设置。
 export const STATS_URL = "https://xfverse.fun/amstats/v1/heartbeat";
-export const STATS_VERSION = "0.2.5";
+export const STATS_VERSION = "0.3.0";
+export const STATS_REPO = BUNDLE_VARIANT;
 export const STATS_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const STATS_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const STATS_RETRY_MS = 10 * 60 * 1000;
@@ -11,8 +14,9 @@ export const STATS_TIMEOUT_MS = 10_000;
 const INSTALL_KEY = "statsInstallId";
 const LAST_PING_KEY = "statsLastPing";
 const INSTALL_ID_RE = /^[0-9a-f]{32}$/;
-const PING_RECORD_RE = /^(\d{4}-\d{2}-\d{2})(?:\|([0-9A-Za-z._+-]{1,24}))?$/;
+const PING_RECORD_RE = /^(\d{4}-\d{2}-\d{2})(?:\|([0-9A-Za-z._+-]{1,24})(?:\|(primary|linux-macintel))?)?$/;
 const PLATFORMS = /^(darwin|windows|linux)$/;
+const REPOS = /^(primary|linux-macintel)$/;
 
 let stateHost;
 let inflight = false;
@@ -22,8 +26,8 @@ export function statsDay(now = Date.now()) {
   return new Date(now + STATS_TZ_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-export function statsPingMark(now = Date.now(), version = STATS_VERSION) {
-  return `${statsDay(now)}|${version}`;
+export function statsPingMark(now = Date.now(), version = STATS_VERSION, repo = STATS_REPO) {
+  return `${statsDay(now)}|${version}|${repo}`;
 }
 
 export function resetStatsState() {
@@ -35,13 +39,13 @@ export function resetStatsState() {
 function parsePingRecord(raw) {
   if (typeof raw === "string") {
     const match = PING_RECORD_RE.exec(raw);
-    if (match) return { day: match[1], version: match[2] ?? "" };
-    return { day: "", version: "" };
+    if (match) return { day: match[1], version: match[2] ?? "", repo: match[3] ?? "" };
+    return { day: "", version: "", repo: "" };
   }
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-    return { day: statsDay(raw), version: "" };
+    return { day: statsDay(raw), version: "", repo: "" };
   }
-  return { day: "", version: "" };
+  return { day: "", version: "", repo: "" };
 }
 
 function makeInstallId() {
@@ -57,6 +61,12 @@ function makeInstallId() {
 }
 
 export function noteActive(now = Date.now()) {
+  // The first real use also matters on unsupported systems and after today's ping.
+  void notifyPlatformOnce();
+  recordUsage(now);
+}
+
+export function recordUsage(now = Date.now()) {
   try {
     if (typeof host === "undefined" || !host) return;
     const activeHost = host;
@@ -68,8 +78,9 @@ export function noteActive(now = Date.now()) {
         typeof AbortSignal.timeout !== "function") return;
 
     const today = statsDay(now);
+    const repo = typeof STATS_REPO === "string" && REPOS.test(STATS_REPO) ? STATS_REPO : "";
     const prev = parsePingRecord(store.get(LAST_PING_KEY));
-    if (prev.day === today && prev.version === STATS_VERSION) return;
+    if (prev.day === today && prev.version === STATS_VERSION && prev.repo === repo) return;
 
     if (stateHost !== activeHost) {
       stateHost = activeHost;
@@ -84,7 +95,10 @@ export function noteActive(now = Date.now()) {
       store.set(INSTALL_KEY, id);
     }
 
-    const mark = `${today}|${STATS_VERSION}`;
+    const mark = repo ? `${today}|${STATS_VERSION}|${repo}` : `${today}|${STATS_VERSION}`;
+    const payload = repo
+      ? { id, v: STATS_VERSION, os: activeHost.platform, repo }
+      : { id, v: STATS_VERSION, os: activeHost.platform };
     inflight = true;
     retryAfter = now + STATS_RETRY_MS;
     let pending;
@@ -92,7 +106,7 @@ export function noteActive(now = Date.now()) {
       pending = fetch(STATS_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, v: STATS_VERSION, os: activeHost.platform }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(STATS_TIMEOUT_MS),
       });
     } catch {

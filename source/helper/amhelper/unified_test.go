@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1337,5 +1338,148 @@ func TestHandleDiagSanitizesSidecarAndAmdlLogs(t *testing.T) {
 	}
 	if !strings.Contains(out.Amdl[2], "amd_clock_rejected") || !strings.Contains(out.Amdl[2], "3062") {
 		t.Fatalf("unexpected amdl summary[2]: %q", out.Amdl[2])
+	}
+}
+
+func TestHandleRefreshSongAndSongURLLoudness(t *testing.T) {
+	fakeAmdl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ready":true,"logged_in":true,"regions":["cn"]}`))
+	}))
+	defer fakeAmdl.Close()
+
+	secret := "0123456789abcdef0123456789abcdef"
+	s := newSidecarServer(sidecarConfig{CacheDir: t.TempDir()}, secret)
+	s.amdl.mu.Lock()
+	s.amdl.inst = &amdlInstance{
+		base:   fakeAmdl.URL,
+		done:   make(chan struct{}),
+		status: amdlStatusInfo{State: "ready", Ready: true, LoggedIn: true, Regions: []string{"cn"}},
+	}
+	s.amdl.mu.Unlock()
+
+	alacHead, err := os.ReadFile("testdata/loudness/1783644604-audio-alac-stereo-48000-24.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loud, ok := readLoudness(alacHead)
+	if !ok {
+		t.Fatal("expected loudness from ALAC testdata")
+	}
+
+	now := time.Now()
+	s.planMu.Lock()
+	s.plans["1783644604:hires"] = &amdlPlan{
+		InitInfo:     &sidecarInitInfo{Codec: "alac"},
+		Head:         []byte("head"),
+		TotalPayload: 30_000_000,
+		Meta:         amdlPlanMeta{Codec: "alac", BitDepth: 24, SampleRate: 48000, DurationMs: 240_000, Quality: "lossless"},
+		Loudness:     &loud,
+		ExpiresAt:    now.Add(10 * time.Minute),
+	}
+	s.plans["999999:hires"] = &amdlPlan{
+		InitInfo:     &sidecarInitInfo{Codec: "alac"},
+		Head:         []byte("head"),
+		TotalPayload: 10_000_000,
+		Meta:         amdlPlanMeta{Codec: "alac", Bitrate: 1411000, Quality: "lossless"},
+		ExpiresAt:    now.Add(10 * time.Minute),
+	}
+	s.planMu.Unlock()
+
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	// 1) handleSongURL returns loudness (track + album) and derived bitRate.
+	res, err := http.Post(
+		srv.URL+"/"+secret+"/apple-music/amdl/songUrl",
+		"application/json",
+		strings.NewReader(`{"id":"1783644604","maxRate":192000}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Code     int       `json:"code"`
+		Codec    string    `json:"codec"`
+		BitRate  int       `json:"bitRate"`
+		Loudness *Loudness `json:"loudness"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got.Code != 200 || got.Codec != "alac" || got.BitRate <= 0 {
+		t.Fatalf("unexpected songUrl response: %+v", got)
+	}
+	if got.Loudness == nil || got.Loudness.LKFS != -5 || got.Loudness.AlbumLKFS == 0 {
+		t.Fatalf("expected track+album loudness, got %+v", got.Loudness)
+	}
+
+	// 2) POST /apple-music/amdl/refresh evicts only the target song, leaving other songs intact.
+	r2, err := http.Post(
+		srv.URL+"/"+secret+"/apple-music/amdl/refresh",
+		"application/json",
+		strings.NewReader(`{"id":"1783644604"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refResp struct {
+		Code    int  `json:"code"`
+		OK      bool `json:"ok"`
+		Evicted int  `json:"evicted"`
+	}
+	if err := json.NewDecoder(r2.Body).Decode(&refResp); err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	if refResp.Code != 200 || !refResp.OK || refResp.Evicted != 1 {
+		t.Fatalf("unexpected refresh response: %+v", refResp)
+	}
+	s.planMu.Lock()
+	_, stillTarget := s.plans["1783644604:hires"]
+	_, stillOther := s.plans["999999:hires"]
+	epoch := s.songEpochs["1783644604"]
+	s.planMu.Unlock()
+	if stillTarget || !stillOther || epoch != 1 {
+		t.Fatalf("eviction mismatch: stillTarget=%v stillOther=%v epoch=%d", stillTarget, stillOther, epoch)
+	}
+}
+
+func TestFetchRangeSmallProbeFastRetry(t *testing.T) {
+	var attempts int32
+	payload := bytes.Repeat([]byte("A"), 1024)
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&attempts, 1)
+		if n == 1 {
+			// Stall first attempt longer than the 4s small-probe attempt timeout.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.Header().Set("Content-Range", "bytes 0-1023/1024")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload)
+	}))
+	defer cdn.Close()
+
+	s := newSidecarServer(sidecarConfig{CacheDir: t.TempDir()}, "0123456789abcdef0123456789abcdef")
+	defer s.planCancel()
+	t0 := time.Now()
+	got, err := s.fetchRange(context.Background(), cdn.URL+"/seg.m4a", 0, int64(len(payload)))
+	elapsed := time.Since(t0)
+	if err != nil {
+		t.Fatalf("expected fast retry to succeed, got err=%v after %v", err, elapsed)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("payload mismatch: len=%d", len(got))
+	}
+	if atomic.LoadInt32(&attempts) != 2 {
+		t.Fatalf("expected exactly 2 attempts, got %d", attempts)
+	}
+	if elapsed < 3500*time.Millisecond || elapsed > 8*time.Second {
+		t.Fatalf("expected fast retry around ~4.2s, took %v", elapsed)
 	}
 }

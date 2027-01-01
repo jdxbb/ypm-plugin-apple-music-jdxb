@@ -36,16 +36,20 @@ export function visiblePages() {
   };
   return {
     clear() { cursors.clear(); },
-    async read({ offset, get, first, map, select }) {
+    async read({ offset, get, first, map, select, dedupe }) {
       const key = (at) => `${first}:offset:${at}`;
       const cached = offset && cursors.get(key(offset));
       const saved = cached?.expires > Date.now() ? cached : null;
       let skip = saved ? 0 : offset;
       let previous = saved?.previous ?? 0;
+      let dedupeState = dedupe
+        ? (saved?.dedupeState ? dedupe.restore(saved.dedupeState) : dedupe.init())
+        : null;
       // When there is no cursor, count visible items from the start so a
       // requested offset still works after reload or out-of-order navigation.
       for await (const page of pages(get, saved?.next || first, select)) {
-        let items = map(page.data ?? []);
+        const raw = dedupe ? dedupe.apply(dedupeState, page.data ?? []) : page.data ?? [];
+        let items = map(raw);
         if (skip >= items.length && items.length) {
           previous = offset - skip;
           skip -= items.length;
@@ -53,7 +57,11 @@ export function visiblePages() {
         }
         if (items.length) {
           items = items.slice(skip);
-          if (page.next) keep(key(offset + items.length), { next: page.next, previous: offset });
+          if (page.next) keep(key(offset + items.length), {
+            next: page.next,
+            previous: offset,
+            ...(dedupe ? { dedupeState: dedupe.snapshot(dedupeState) } : {}),
+          });
           return { items, more: Boolean(page.next), previous };
         }
       }

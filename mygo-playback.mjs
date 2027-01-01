@@ -508,23 +508,23 @@ function widevineChallenge(kid) {
 }
 
 // src/playback.ts
-var signInAgain = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
+var signInAgain = () => fail("signIn", t("Apple Music sign-in rejected. Sign in again."));
 async function webPlayback(id, request) {
   const body = await request("playback", { salableAdamId: id, language: "en-US" });
   if (body?.failureType) {
     const code = String(body.failureType);
     if (code === "2002") throw signInAgain();
     if (code === "3076" || code === "3077") {
-      throw Object.assign(fail("unavailable", `${t("Apple Music's web player could not stream this song")} (${code})`), {
+      throw Object.assign(fail("unavailable", `${t("Unavailable in your account region. Search in that region")} (${code})`), {
         tryEquivalent: true
       });
     }
-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
+    throw fail("unavailable", `${t("Apple Music cannot play this song")} (${code})`);
   }
   const song = body?.songList?.[0];
-  if (!song) throw fail("unavailable", t("Apple Music won't play this song"));
+  if (!song) throw fail("unavailable", t("Apple Music cannot play this song"));
   const playlist = song["hls-playlist-url"] || song.assets?.find((a) => a.flavor === "28:ctrp256")?.URL;
-  if (!playlist) throw fail("unavailable", t("Apple Music has no AAC of this song"));
+  if (!playlist) throw fail("unavailable", t("No AAC version is available for this song."));
   return playlist;
 }
 async function uploadLink(id, request) {
@@ -537,9 +537,9 @@ async function uploadLink(id, request) {
     const code = String(body.failureType);
     if (code === "2002") throw signInAgain();
     if (code === "3077") {
-      throw fail("unavailable", t("Apple Music's web player no longer offers this library track. If you have a local copy, add it to YesPlayMusic as a local file."));
+      throw fail("unavailable", t("Library track unavailable. Use a local copy."));
     }
-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
+    throw fail("unavailable", `${t("Apple Music cannot play this song")} (${code})`);
   }
   for (const song of body?.songList ?? []) {
     for (const a of song.assets ?? []) {
@@ -548,7 +548,7 @@ async function uploadLink(id, request) {
       }
     }
   }
-  throw fail("unavailable", t("Apple Music won't play this song"));
+  throw fail("unavailable", t("Apple Music cannot play this song"));
 }
 function m3u8Attributes(line) {
   const out = {};
@@ -578,7 +578,7 @@ async function mediaOf(playlistURL) {
       if (a.URI) mapURI = new URL(a.URI, playlistURL).toString();
     }
   }
-  if (!mapURI || !keyURI) throw fail("unavailable", t("Apple Music has no AAC of this song"));
+  if (!mapURI || !keyURI) throw fail("unavailable", t("No AAC version is available for this song."));
   return {
     media: mapURI,
     keyURI,
@@ -599,7 +599,7 @@ async function contentKey(id, keyURI, kid, request) {
   if (body?.failureType) {
     const code = String(body.failureType);
     if (code === "2002") throw signInAgain();
-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
+    throw fail("unavailable", `${t("Apple Music cannot play this song")} (${code})`);
   }
   if (!body?.license) throw new Error(`${t("Apple Music sent no license")} (status ${body?.status})`);
   const content = session.parse(b64decode(body.license)).filter((k) => k.type === 2);

@@ -72,6 +72,7 @@ const variantsToBuild =
 const commonFiles = [
   "plugin.json",
   "index.mjs",
+  "album-dedupe.mjs",
   "account.mjs",
   "apple-api.mjs",
   "activity.mjs",
@@ -80,12 +81,14 @@ const commonFiles = [
   "playlists.mjs",
   "lyrics-ai.mjs",
   "browse.mjs",
+  "radio.mjs",
   "catalog.mjs",
   "favorites.mjs",
   "jp-titles.mjs",
   "library.mjs",
   "lossless-bundle.mjs",
   "lyrics.mjs",
+  "lyrics-preference.mjs",
   "lyrics-han.mjs",
   "lyrics-crypto.mjs",
   "lyrics-cache.mjs",
@@ -165,6 +168,7 @@ const binaryChecks = {
 };
 
 function patchLosslessBundleModule(source, spec) {
+  const other = RELEASE_VARIANTS[spec.name === "primary" ? "linux-macintel" : "primary"];
   const startTag = "// BUNDLE_CONFIG_START";
   const endTag = "// BUNDLE_CONFIG_END";
   const startIdx = source.indexOf(startTag);
@@ -177,6 +181,8 @@ function patchLosslessBundleModule(source, spec) {
     "export const BUNDLE_CONFIG = Object.freeze({",
     `  variant: ${JSON.stringify(spec.name)},`,
     `  repository: ${JSON.stringify(spec.repository)},`,
+    `  otherRepository: ${JSON.stringify(other.repository)},`,
+    `  otherTargets: Object.freeze(${JSON.stringify(other.losslessTargets)}),`,
     `  helperTargets: Object.freeze(${JSON.stringify([...spec.helperTargets])}),`,
     `  amdlTargets: Object.freeze(${JSON.stringify([...spec.losslessTargets])}),`,
     `  amtranslateTargets: Object.freeze(${JSON.stringify([...spec.amtranslateTargets])}),`,

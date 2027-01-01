@@ -1,0 +1,134 @@
+--- a/internal/wrapper/playback.go
++++ b/internal/wrapper/playback.go
+@@ -543,3 +543,13 @@
+ 		r.binding.InvalidateKey(keyURI)
+ 	}
+ }
++
++// SingleDeviceCooldown excludes ambiguous, disabled and expired accounts.
++func (c *Client) SingleDeviceCooldown() bool {
++	accounts := c.orderedLocalAccounts()
++	if len(accounts) != 1 || !accounts[0].Ready || c.isSchedulingExcluded(accounts[0].ID) {
++		return false
++	}
++	state := c.health.State(accounts[0].ID)
++	return !state.SessionExpired && c.now().Before(state.DeviceLimitUntil)
++}
+--- a/internal/webplayer/service.go
++++ b/internal/webplayer/service.go
+@@ -75,6 +75,11 @@
+ 	s.online.close()
+ }
+ 
++var (
++	ErrDeviceCooldown    = errors.New("local device cooldown")
++	ErrNoPlaybackAccount = errors.New("no eligible playback account")
++)
++
+ func normalizeSongID(raw string) string {
+ 	id := strings.TrimSpace(raw)
+ 	if id == "" || len(id) > 64 {
+@@ -111,7 +116,11 @@
+ 		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusServiceUnavailable, Err: err}
+ 	}
+ 	if owner == nil {
+-		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden}
++		cause := ErrNoPlaybackAccount
++		if s.cfg.Pool != nil && s.cfg.Pool.SingleDeviceCooldown() {
++			cause = ErrDeviceCooldown
++		}
++		return playerrpc.ResolveResult{}, &ResolveError{Category: "account", Status: http.StatusForbidden, Err: cause}
+ 	}
+ 	return s.resolveOnline(ctx, owner, storefront, songID, req)
+ }
+--- a/internal/api/player.go
++++ b/internal/api/player.go
+@@ -10,6 +10,7 @@
+ 	"strings"
+ 	"time"
+ 
++	amcore "github.com/SyngUp/amcore-hiro-go"
+ 	"github.com/SyngUp/amcore-hiro-go/lyrics"
+ 	"github.com/SyngUp/amcore-hiro-go/playback"
+ 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
+@@ -240,7 +241,79 @@
+ 	case "quality", "unavailable":
+ 		code = CodeFeatureUnavailable
+ 	}
+-	writeErrorDetails(w, status, code, category, map[string]any{"category": category})
++	// Prefer typed causes. Never forward upstream text or identifiers.
++	details := map[string]any{"category": category}
++	if category == "account" && status == http.StatusForbidden {
++		switch {
++		case errors.Is(err, amcore.ErrDeviceLimitReached):
++			details["cause"] = "apple_3058"
++		case errors.Is(err, webplayer.ErrDeviceCooldown):
++			details["cause"] = "device_cooldown"
++		case errors.Is(err, webplayer.ErrNoPlaybackAccount):
++			details["cause"] = "no_playback_account"
++		case errors.Is(err, amcore.ErrSessionExpired):
++			details["cause"] = "session_expired"
++		case errors.Is(err, amcore.ErrReauthRequired):
++			details["cause"] = "reauth_required"
++		case errors.Is(err, amcore.ErrSubscriptionInactive):
++			details["cause"] = "subscription_inactive"
++		}
++	}
++	if details["cause"] == nil && re != nil && re.Err != nil {
++		msg := re.Err.Error()
++		// amcore 1.26 formats Store refusals with fixed field prefixes.
++		// Stop at the first non-code field, never forwarding free-form text.
++		if _, tail, ok := strings.Cut(msg, "amcore: subPlaybackDispatch rejected ("); ok {
++			if fields, _, closed := strings.Cut(tail, ")"); closed {
++				var amdClock bool
++				for _, field := range strings.Split(fields, ", ") {
++					key, value, _ := strings.Cut(field, "=")
++					switch key {
++					case "failureType", "errorCode", "status":
++						switch value {
++						case "3006", "3046", "3062", "3076", "3077", "5113", "-1002", "-29004":
++							details["cause"] = "apple_" + value
++						}
++					case "m-allowed":
++						if value != "false" {
++							goto doneRefusal
++						}
++					case "customerMessage":
++						if strings.HasPrefix(value, "AMD-Action:subPlaybackDispatch") {
++							amdClock = true
++						}
++						goto doneRefusal
++					default:
++						goto doneRefusal
++					}
++					if details["cause"] != nil {
++						goto doneRefusal
++					}
++				}
++			doneRefusal:
++				if details["cause"] == nil && amdClock {
++					details["cause"] = "amd_clock_rejected"
++				}
++			}
++		} else if _, tail, ok := strings.Cut(msg, "amcore: /music/fps rejected SPC ("); ok {
++			if fields, _, closed := strings.Cut(tail, ")"); closed {
++				for _, field := range strings.Fields(fields) {
++					key, value, _ := strings.Cut(field, "=")
++					if key != "status" && key != "errorCode" {
++						break
++					}
++					switch value {
++					case "3006", "3046", "3062", "3076", "3077", "5113", "-1002", "-29004":
++						details["cause"] = "apple_" + value
++					}
++					if details["cause"] != nil {
++						break
++					}
++				}
++			}
++		}
++	}
++	writeErrorDetails(w, status, code, category, details)
+ }
+ 
+ func normalizeOptionalStorefront(raw string) (string, error) {

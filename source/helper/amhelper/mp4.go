@@ -47,6 +47,9 @@ type streamOptions struct {
 	// the key again, fresh, and the samples are decrypted anew before any of
 	// them is written.
 	check func([][]byte) bool
+	// loudness, when non-nil, is embedded as standard iTunes ReplayGain tags
+	// inside moov/udta/meta/ilst so libmpv applies volume normalization.
+	loudness *Loudness
 	// flush is called after the header and each fragment.
 	flush func()
 }
@@ -108,6 +111,7 @@ func decryptStream(r io.Reader, w io.Writer, keyOf keySource, opt streamOptions)
 	if opt.prime > 0 {
 		skipPriming(init, trak, opt.prime)
 	}
+	addReplayGain(init.Moov, opt.loudness)
 	if err := init.Encode(w); err != nil {
 		return err
 	}
@@ -453,5 +457,47 @@ func readInitSegment(r io.Reader, offset uint64) (*mp4.InitSegment, uint64, erro
 		if box.Type() == "moov" {
 			return init, offset, nil
 		}
+	}
+}
+
+func metadataChild[T mp4.Box](children []mp4.Box) T {
+	for _, child := range children {
+		if box, ok := child.(T); ok {
+			return box
+		}
+	}
+	var zero T
+	return zero
+}
+
+// Keep the existing user data and append the gain tags to its iTunes item list.
+func addReplayGain(moov *mp4.MoovBox, loudness *Loudness) {
+	raw := buildReplayGainUdta(loudness)
+	if len(raw) == 0 {
+		return
+	}
+	box, err := mp4.DecodeBox(0, bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	udta := metadataChild[*mp4.UdtaBox](moov.Children)
+	if udta == nil {
+		moov.AddChild(box)
+		return
+	}
+	gainMeta := box.(*mp4.UdtaBox).Children[0].(*mp4.MetaBox)
+	meta := metadataChild[*mp4.MetaBox](udta.Children)
+	if meta == nil || (meta.Hdlr != nil && meta.Hdlr.HandlerType != "mdir") {
+		udta.AddChild(gainMeta)
+		return
+	}
+	gains := metadataChild[*mp4.IlstBox](gainMeta.Children)
+	items := metadataChild[*mp4.IlstBox](meta.Children)
+	if items == nil {
+		meta.AddChild(gains)
+		return
+	}
+	for _, tag := range gains.Children {
+		items.AddChild(tag)
 	}
 }

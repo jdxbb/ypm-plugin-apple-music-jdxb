@@ -7,18 +7,30 @@
 import { roundHadNetworkError } from "./net-guard.mjs";
 import { diagEvent } from "./diag.mjs";
 import { noteActive } from "./stats.mjs";
-import { cancelOtherSongs, selectAI, translateAI, resetAI } from "./lyrics-ai.mjs";
+import { notifyFallbackOnPlayback } from "./playback.mjs";
+import { cancelOtherSongs, selectAI, translateAI, resetAI, aiModelName } from "./lyrics-ai.mjs";
 import { accountStorefront, hasSession, onSessionReset, personalClient, publicCatalog } from "./account.mjs";
 import { catalogStorefront, equivalentSongs } from "./catalog.mjs";
 import { resetJapaneseTitleCache } from "./jp-titles.mjs";
 import { isCatalogSong, isLibrarySong } from "./models.mjs";
 import { convertLyricsVariant, convertTranslationsVariant } from "./lyrics-han.mjs";
 import {
+  evictLyricsForTrack,
   getCachedLyrics,
   lyricsCacheKey,
+  lyricsRotationCacheKey,
+  peekLyricsProvenance,
   putCachedLyrics,
   resetLyricsCache,
 } from "./lyrics-cache.mjs";
+import {
+  activeLyricsPreference,
+  metadataIdentities,
+  observeLyricsPlayback,
+  rememberRefreshPreference,
+  resetLyricsPreferenceState,
+  sourceIsDemoted,
+} from "./lyrics-preference.mjs";
 import {
   clearTrackMetaCache,
   extractSongResourceMeta,
@@ -30,6 +42,7 @@ import {
   baseLang,
   containsHan,
   fitLyricsBudget,
+  inferLyricsSourceLang,
   isTimedLRC,
   isTraditionalChineseTag,
   kanaRatio,
@@ -74,6 +87,8 @@ import {
 
 const PRIORITY_ORDER = ["amll", "netease", "qq", "kugou", "soda", "kuwo", "migu", "deezer", "lrclib", "apple"];
 const LYRICS_TOTAL_BUDGET_MS = 9000;
+const AI_TRANSLATE_WINDOW_MS = 3000;
+const AI_MT_RESERVE_MS = 2500;
 const ROUND1_HARD_DEADLINE_MS = 2000;
 const PLAIN_LRC_GRACE_MS = 300;
 const ROUND2_DEADLINE_MS = 2000;
@@ -84,11 +99,143 @@ const MAX_ORIGIN_CACHE = 400;
 
 const inflightLyrics = new Map();
 const originMetaCache = new Map();
+let temporaryLyricsToastAt = 0;
+const TEMPORARY_LYRICS_TOAST_THROTTLE_MS = 5_000;
 
 
 const sourceId = "jdxb.apple-music";
+
+function diagnosticMetaKey(spec = {}) {
+  const identities = metadataIdentities(spec);
+  const weak = identities[identities.length - 1] || identities[0] || "";
+  if (!weak) return "";
+  let digest = "";
+  try {
+    if (typeof host?.crypto?.md5 === "function") digest = String(host.crypto.md5(weak));
+  } catch {
+    // Fall through to the local non-cryptographic fallback.
+  }
+  if (!digest) {
+    let hash = 2166136261;
+    for (let i = 0; i < weak.length; i++) {
+      hash ^= weak.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    digest = (hash >>> 0).toString(16).padStart(8, "0");
+  }
+  return `meta-${digest.slice(0, 16)}`;
+}
+
 function statusLine(key) {
   return { lines: [{start:0, text:t(key)}] };
+}
+
+function lyricsErrorStatus(err) {
+  const code = String(err?.code ?? "");
+  const message = String(err?.message ?? "");
+  if (code === "signIn" || code === "unsupported") return "";
+  if (/lyrics settings changed|apple music account changed/i.test(message)) return "";
+  if (code === "unavailable" || Number(err?.status) === 404) return "No lyrics available";
+  return "Lyrics temporarily unavailable";
+}
+
+function isTransientAppleError(err) {
+  const code = String(err?.code ?? "");
+  const name = String(err?.name ?? "");
+  const message = String(err?.message ?? "");
+  if (code === "signIn" || code === "unsupported" || code === "unavailable" || code === "cancelled") return false;
+  if (name === "AbortError") return false;
+  if (name === "TimeoutError") return true;
+  const status = Number(err?.status);
+  if ([408, 425, 429].includes(status) || status >= 500) return true;
+  if (status > 0) return false;
+  return err instanceof TypeError || err instanceof Error
+    || /network|fetch|timed out|timeout|temporar|offline/i.test(message);
+}
+
+function temporaryLyricsError() {
+  return Object.assign(new Error(t("Lyrics temporarily unavailable")), { code: "temporary" });
+}
+
+// Capture provenance for privacy-safe diagnostics: source ids, translated line count and
+// whether the AI translator produced lines (or was tried without producing any). No text.
+function recordLyricsTrace(trace, value) {
+  if (!trace || !value) return;
+  trace.lyricSource = String(value.lyricSource ?? "");
+  trace.translationSource = String(value.translationSource ?? "");
+  trace.aiUsed = Boolean(value.aiUsed);
+  trace.aiTried = Boolean(value.aiTried);
+  trace.aiModel = String(value.aiModel ?? "");
+}
+
+function lyricsDiagFields(trace, res) {
+  const lines = Array.isArray(res?.lines) ? res.lines : [];
+  const translation = String(trace?.translationSource ?? "");
+  const cachedAi = translation.split("+").map(aiModelName).find(Boolean) || "";
+  const usedModel = (trace?.aiUsed && trace?.aiModel) || cachedAi;
+  const fields = {
+    lyric: trace?.lyricSource || "none",
+    translation: translation || "none",
+    ai: usedModel || "none",
+    translated: lines.filter((line) => line?.translation && String(line.translation).trim()).length,
+  };
+  if (!usedModel && trace?.aiTried && trace?.aiModel) fields.aiTry = trace.aiModel;
+  return fields;
+}
+
+function cacheValueForLyrics(value, preference) {
+  if (!preference) return value;
+  if (Array.isArray(value)) return { lines: value, refreshPinned: true };
+  return { ...(value ?? {}), refreshPinned: true };
+}
+
+function evictActivatedLyrics(track) {
+  if (!track?.id) return;
+  evictLyricsForTrack({
+    id: track.id,
+    title: track.name ?? "",
+    artists: Array.isArray(track.artists) ? track.artists : [],
+  }, inflightLyrics);
+  try {
+    host.cache?.invalidate?.("lyrics/" + track.id);
+  } catch {
+    // Ignore host cache invalidation errors.
+  }
+}
+
+function observePlaybackForLyrics(track, playing, position) {
+  const activated = observeLyricsPlayback({ track, playing, position }, sourceId);
+  if (activated?.key && track?.id) {
+    diagEvent("lyrics", "rotation_activated", {
+      id: isCatalogSong(track.id) ? track.id : "library",
+      key: diagnosticMetaKey({
+        title: track.name,
+        artists: track.artists,
+        album: track.album,
+        duration: track.duration,
+      }),
+      token: activated.token,
+      original: activated.originalSources?.join("+"),
+      translation: activated.translationSources?.join("+"),
+    });
+    evictActivatedLyrics(track);
+  }
+  return activated;
+}
+
+// YesPlayMusic reports playback state after a short settling delay, while it
+// starts loading the new song's lyrics immediately. Read the current snapshot
+// before resolving lyrics so a pending refresh preference is active for the
+// first request of the new playback generation.
+async function syncPlaybackBeforeLyricsRequest() {
+  if (typeof host?.player?.current !== "function") return null;
+  try {
+    const snapshot = await host.player.current();
+    if (!snapshot?.track) return null;
+    return observePlaybackForLyrics(snapshot.track, snapshot.playing, snapshot.position);
+  } catch {
+    return null;
+  }
 }
 
 async function isCurrentSong(id) {
@@ -98,10 +245,14 @@ async function isCurrentSong(id) {
   } catch { return false; }
 }
 
-export function playback({track} = {}) {
+export function playback({track, playing = false, position = 0} = {}) {
+  observePlaybackForLyrics(track, playing, position);
   const own = track?.source === sourceId;
   cancelOtherSongs(own ? String(track.id) : "");
-  if (own) noteActive();
+  if (own) {
+    notifyFallbackOnPlayback({ track, playing });
+    noteActive();
+  }
 }
 
 // Queue eviction as soon as prefetch finishes. Waiting for playback can be too late:
@@ -115,9 +266,11 @@ onSessionReset(() => {
   clearTrackMetaCache();
   resetProviderState();
   resetLyricsCache({ clearDisk: false });
+  resetLyricsPreferenceState({ clearStored: true });
   resetJapaneseTitleCache({ clearDisk: false });
   inflightLyrics.clear();
   originMetaCache.clear();
+  temporaryLyricsToastAt = 0;
 });
 
 function readSetting(key) {
@@ -231,7 +384,7 @@ const SOURCE_LABELS = {
   mymemory: "MyMemory Translate",
   deepseek: "DeepSeek Flash",
   gpt: "GPT-5.4 mini",
-  glm: "GLM-4-9B-0414",
+  gemini: "Gemini 3.6 Flash",
 };
 
 function formatSingleSource(code) {
@@ -322,7 +475,13 @@ async function resolveTrackMeta(id, client) {
   if (cached?.title) return cached;
   if (isCatalogSong(id)) {
     const storefront = client?.storefront || catalogStorefront();
-    const res = await publicCatalog(`/v1/catalog/${storefront}/songs/${id}`).catch(() => null);
+    let res;
+    try {
+      res = await publicCatalog(`/v1/catalog/${storefront}/songs/${id}`);
+    } catch (err) {
+      if (err?.code === "unavailable" || Number(err?.status) === 404) return null;
+      throw err;
+    }
     client?.check();
     const meta = extractSongResourceMeta(res?.data?.[0]);
     if (meta) {
@@ -330,7 +489,13 @@ async function resolveTrackMeta(id, client) {
       return { id, ...meta };
     }
   } else if (isLibrarySong(id) && client) {
-    const res = await client.get(`/v1/me/library/songs/${id}?include=catalog`).catch(() => null);
+    let res;
+    try {
+      res = await client.get(`/v1/me/library/songs/${id}?include=catalog`);
+    } catch (err) {
+      if (err?.code === "unavailable" || Number(err?.status) === 404) return null;
+      throw err;
+    }
     client.check();
     const meta = extractSongResourceMeta(res?.data?.[0]);
     if (meta) {
@@ -611,6 +776,7 @@ async function collectProvidersEarly(providerFactories, {
   targetLang = "",
   sourceLang = "",
   mode = "smart",
+  preference = null,
   deadlineMs = ROUND1_HARD_DEADLINE_MS,
   onPartialCandidate = null,
   signal = null,
@@ -629,7 +795,15 @@ async function collectProvidersEarly(providerFactories, {
     const roundAbort = typeof AbortController === "function" ? new AbortController() : null;
     let remaining = entries.length;
     let remainingTranslators = entries.filter((e) => e.canTranslate).length;
+    const entryIsDemoted = (entry) => Boolean(
+      preference && (
+        sourceIsDemoted(entry?.name, preference, "original") ||
+        (needTr && sourceIsDemoted(entry?.name, preference, "translation"))
+      ),
+    );
+    let remainingPreferred = entries.filter((entry) => !entryIsDemoted(entry)).length;
     let hasValidOriginal = false;
+    let hasDemotedValidCandidate = false;
     let settled = false;
     let graceTimer = null;
     const hardTimer = setTimeout(() => finish(), deadlineMs);
@@ -670,6 +844,10 @@ async function collectProvidersEarly(providerFactories, {
 
     const evaluateCandidate = (cand) => {
       if (!cand?.lyrics || !isTimedLRC(cand.lyrics)) return;
+      const originalDemoted = sourceIsDemoted(cand.source, preference, "original");
+      const translationSource = cand.trFrom || (cand.tr ? cand.source : "");
+      const translationDemoted = sourceIsDemoted(translationSource, preference, "translation");
+      const demotedForRequest = originalDemoted || (needTr && translationDemoted);
       // Priority mode respects PRIORITY_ORDER rather than racing to the first responder.
       if (mode === "priority") return;
 
@@ -689,12 +867,17 @@ async function collectProvidersEarly(providerFactories, {
             sourceLang: effectiveSource,
           });
           if (cov.tier === "full") {
-            finish();
+            if (demotedForRequest) {
+              hasDemotedValidCandidate = true;
+            } else {
+              finish();
+            }
             return;
           }
-          if (cov.semanticTier === "partial") {
+          if (cov.semanticTier === "partial" && !demotedForRequest) {
             onPartialCandidate?.({ cand, borrowedTr: borrowed.tr, coveredStamps: borrowed.coveredStamps, cov });
           }
+          if (cov.semanticTier === "partial" && demotedForRequest) hasDemotedValidCandidate = true;
         }
         return;
       }
@@ -705,6 +888,7 @@ async function collectProvidersEarly(providerFactories, {
         : 100;
       if (quickScore < 100) return;
       hasValidOriginal = true;
+      if (demotedForRequest) hasDemotedValidCandidate = true;
 
       if (needTr) {
         const cov = classifyTranslationCoverage(cand.lyrics, cand.tr, cand.trLang, targetLang, {
@@ -714,9 +898,9 @@ async function collectProvidersEarly(providerFactories, {
         // Genuinely partial translations keep waiting for remaining full-translation sources
         // while triggering immediate background partial completion.
         if (cov.tier === "full") {
-          finish();
+          if (!demotedForRequest) finish();
         } else if (cov.semanticTier === "partial") {
-          onPartialCandidate?.({ cand, borrowedTr: "", coveredStamps: [], cov });
+          if (!demotedForRequest) onPartialCandidate?.({ cand, borrowedTr: "", coveredStamps: [], cov });
         }
         return;
       }
@@ -724,9 +908,9 @@ async function collectProvidersEarly(providerFactories, {
       // No translation needed (e.g. native Chinese song or translation off):
       // settle immediately on word-timed lyrics, or wait briefly (300ms) for a word-timed upgrade.
       if (cand.hasWordTiming) {
-        finish();
+        if (!demotedForRequest) finish();
       } else {
-        scheduleGrace(PLAIN_LRC_GRACE_MS);
+        if (!demotedForRequest) scheduleGrace(PLAIN_LRC_GRACE_MS);
       }
     };
 
@@ -734,6 +918,7 @@ async function collectProvidersEarly(providerFactories, {
       if (settled) return;
       remaining--;
       if (entry.canTranslate) remainingTranslators--;
+      if (!entryIsDemoted(entry)) remainingPreferred--;
       if (remaining <= 0) {
         if (outcome) outcome.complete = !outcome.failed && !roundHadNetworkError(roundAbort?.signal);
         finish();
@@ -742,6 +927,9 @@ async function collectProvidersEarly(providerFactories, {
       // Once every translation-capable provider has finished and we already have a valid original,
       // don't let a trailing untranslated source (LRCLIB) stall the pipeline.
       if (mode !== "priority" && needTr && !appleParsed?.lrc && remainingTranslators <= 0 && hasValidOriginal) {
+        finish();
+      }
+      if (mode !== "priority" && remainingPreferred <= 0 && hasDemotedValidCandidate) {
         finish();
       }
     };
@@ -775,6 +963,7 @@ async function fetchThirdPartyCandidates(meta, {
   targetLang = "",
   sourceLang = "",
   mode = "smart",
+  preference = null,
   deadlineMs = ROUND1_HARD_DEADLINE_MS,
   onPartialCandidate = null,
 } = {}) {
@@ -840,6 +1029,7 @@ async function fetchThirdPartyCandidates(meta, {
       targetLang,
       sourceLang: effectiveSource,
       mode,
+      preference,
       deadlineMs: Math.min(ROUND1_HARD_DEADLINE_MS, deadlineMs),
       onPartialCandidate,
     });
@@ -858,6 +1048,7 @@ async function fetchRound2TranslationRecovery({
   appleId,
   targetLang,
   mode = "smart",
+  preference = null,
   originAlreadyTried = false,
   deadlineMs = ROUND2_DEADLINE_MS,
   onPartialCandidate = null,
@@ -935,6 +1126,7 @@ async function fetchRound2TranslationRecovery({
           appleParsed: baseLrc ? { lrc: baseLrc } : null,
           targetLang,
           mode,
+          preference,
           deadlineMs: remaining,
           onPartialCandidate,
           signal,
@@ -956,6 +1148,7 @@ async function fetchRound2TranslationRecovery({
       appleParsed: baseLrc ? { lrc: baseLrc } : null,
       targetLang,
       mode,
+      preference,
       deadlineMs: Math.max(200, round2DeadlineAt - Date.now()),
       onPartialCandidate,
     }),
@@ -983,7 +1176,7 @@ function stripMismatchedTranslations(lines, tr, trLang, targetLang, trFrom = "",
   };
 }
 
-function pickFromCandidates(meta, candidates, { appleParsed, targetLang, sourceLang = "", mode }) {
+function pickFromCandidates(meta, candidates, { appleParsed, targetLang, sourceLang = "", mode, preference = null }) {
   if (!candidates.length) {
     return { lines: [], lrc: "", tr: "", trLang: "", coveredStamps: [], winner: null, ranked: [] };
   }
@@ -992,19 +1185,24 @@ function pickFromCandidates(meta, candidates, { appleParsed, targetLang, sourceL
     targetLang,
     mode,
     priorityOrder: PRIORITY_ORDER,
+    preference,
   });
   const valid = ranked.filter((c) => c.score >= 0);
-  let winner = valid[0] ?? null;
+  const preferred = valid.filter((candidate) => (
+    !candidate.originalDemoted && (!targetLang || !candidate.translationDemoted)
+  ));
+  const selectionPool = preferred.length ? preferred : valid;
+  let winner = selectionPool[0] ?? null;
 
   // In smart mode when the track needs a translation, NEVER let an untranslated or heavily
   // line-split-mismatched candidate (e.g. Kugou 35 lines borrowing 20-line NetEase -> 45.7% 1:1)
   // beat a valid candidate that ALREADY has a strict 1:1 FULL translation (e.g. NetEase 20/20)!
   // Within the same translation quality tier, higher score still wins (Apple word-timed + 1:1 borrow
   // > QQ/Soda word-timed + native tr > NetEase line-timed + native tr).
-  if (mode !== "priority" && targetLang && valid.length > 1) {
-    const needsTr = valid.some((c) => lyricsNeedTranslation(c.lyrics, targetLang, { sourceLang: effectiveSource }));
+  if (mode !== "priority" && targetLang && selectionPool.length > 1) {
+    const needsTr = selectionPool.some((c) => lyricsNeedTranslation(c.lyrics, targetLang, { sourceLang: effectiveSource }));
     if (needsTr) {
-      const annotated = valid.map((c) => ({
+      const annotated = selectionPool.map((c) => ({
         c,
         cov: classifyTranslationCoverage(c.lyrics, c.tr, c.trLang, targetLang, {
           coveredStamps: c.trCoveredStamps,
@@ -1140,7 +1338,7 @@ function findBestPartialCandidate(picked, { appleParsed, targetLang, sourceLang 
 }
 
 function aiCacheMode(translateMode, ai) {
-  return ai ? translateMode + "|ai-v1:" + ai.model : translateMode;
+  return ai ? translateMode + "|ai-v2:" + ai.model : translateMode;
 }
 
 async function resolveMultiSourceLines({
@@ -1152,6 +1350,7 @@ async function resolveMultiSourceLines({
   mode,
   targetLang,
   translateMode,
+  preference = null,
   check,
 }) {
   const outcome = {complete:false, failed:false};
@@ -1325,6 +1524,7 @@ async function resolveMultiSourceLines({
           targetLang,
           sourceLang,
           mode,
+          preference,
           deadlineMs: round1Budget,
           onPartialCandidate: handlePartialCandidate,
         });
@@ -1333,7 +1533,7 @@ async function resolveMultiSourceLines({
       }
     }
 
-    let picked = pickFromCandidates(scoreMeta, candidates, { appleParsed, targetLang, sourceLang, mode });
+    let picked = pickFromCandidates(scoreMeta, candidates, { appleParsed, targetLang, sourceLang, mode, preference });
 
     const hasFullTr = (p) => {
       if (!targetLang || !p?.lines?.length) return true;
@@ -1402,6 +1602,7 @@ async function resolveMultiSourceLines({
         appleId,
         targetLang,
         mode,
+        preference,
         originAlreadyTried,
         deadlineMs: Math.min(ROUND2_DEADLINE_MS, remainingBudget()),
         onPartialCandidate: handlePartialCandidate,
@@ -1411,7 +1612,7 @@ async function resolveMultiSourceLines({
         candidates.push(...extra.candidates);
         const mergedAlt = [...new Set([...(scoreMeta.altTitles ?? []), ...extra.verifiedAltTitles])];
         scoreMeta = mergedAlt.length ? { ...scoreMeta, altTitles: mergedAlt } : scoreMeta;
-        picked = pickFromCandidates(scoreMeta, candidates, { appleParsed, targetLang, sourceLang, mode });
+        picked = pickFromCandidates(scoreMeta, candidates, { appleParsed, targetLang, sourceLang, mode, preference });
       }
     }
 
@@ -1536,6 +1737,7 @@ async function resolveMultiSourceLines({
     const translateBudget = Math.min(TRANSLATE_TOTAL_BUDGET_MS, remainingBudget());
     const deadlineAt = Date.now() + Math.max(0, translateBudget);
     let aiUsed = false;
+    let aiTried = false;
     let cacheable = true;
     // Only this branch has no usable platform translation. Keep partialChoice above AI-free.
     if (ai && chosenCov.tier === "none" && chosenCov.semanticTier !== "partial") {
@@ -1546,8 +1748,14 @@ async function resolveMultiSourceLines({
       };
       ensureCurrent();
       const work = extractTranslatableWork(chosenLines, targetLang, {sourceLang});
-      const end = Math.min(Date.now()+2500, deadlineAt-2500);
-      const result = await translateAI(ai, work.uniqueTexts, targetLang, end, ensureCurrent);
+      const end = Math.min(Date.now() + AI_TRANSLATE_WINDOW_MS, deadlineAt - AI_MT_RESERVE_MS);
+      const result = await translateAI(ai, work.uniqueTexts, targetLang, end, ensureCurrent, {
+        title: meta?.title,
+        artists: meta?.artists,
+        album: meta?.album,
+        sourceLang: inferLyricsSourceLang(chosenLrc, sourceLang),
+      });
+      aiTried = true;
       ensureCurrent();
       cacheable = result.every(Boolean);
       for (let i=0; i<work.workIndices.length; i++) {
@@ -1558,7 +1766,9 @@ async function resolveMultiSourceLines({
         aiUsed = true;
       }
       if (aiUsed) translationSource = ai.id;
-      if (aiUsed && cacheable) return {lines:chosenLines,lyricSource,translationSource};
+      if (aiUsed && cacheable) {
+        return {lines:chosenLines,lyricSource,translationSource,aiUsed,aiTried,aiModel:ai.model};
+      }
     }
     if (deadlineAt-Date.now() >= 300 || hedgeResult) {
       const mt = await machineTranslateStructuredLines(chosenLines, targetLang, {
@@ -1570,7 +1780,8 @@ async function resolveMultiSourceLines({
         translationSource = [translationSource,...mt.providers].filter(Boolean).join("+");
       }
     }
-    return { lines: chosenLines, lyricSource, translationSource, cacheable, needsAI: true };
+    const debugResult = { lines: chosenLines, lyricSource, translationSource, cacheable, needsAI: true };
+    return { lines: chosenLines, lyricSource, translationSource, cacheable, needsAI: true, aiUsed, aiTried, aiModel: ai?.model || "" };
   } catch (err) {
     cancelHedge();
     cancelPartial();
@@ -1578,7 +1789,7 @@ async function resolveMultiSourceLines({
   }
 }
 
-async function runLyricsForId(id, ai, deferred) {
+async function runLyricsForId(id, ai, deferred, isCurrent, trace = null) {
   const mode = resolveLyricsMode();
   const targetLang = resolveTargetTranslationLang();
   const translateMode = resolveAutoTranslateMode();
@@ -1595,7 +1806,30 @@ async function runLyricsForId(id, ai, deferred) {
     targetLang,
     translateMode: aiCacheMode(translateMode, ai),
   });
-  const cached = getCachedLyrics(cacheKey);
+  const rotationCacheKey = lyricsRotationCacheKey({
+    kind: "id",
+    id: `${sf}:${id}`,
+    mode,
+    targetLang,
+    translateMode,
+  });
+  const preference = activeLyricsPreference({ id }, sourceId);
+  let rotationSelectionLogged = false;
+  const putCurrentLyrics = (value) => {
+    if (!isCurrent()) return;
+    if (preference && !rotationSelectionLogged) {
+      rotationSelectionLogged = true;
+      diagEvent("lyrics", "rotation_selected", {
+        id: isCatalogSong(id) ? id : "library",
+        original: value?.lyricSource,
+        translation: value?.translationSource,
+      });
+    }
+    const cacheValue = cacheValueForLyrics(value, preference);
+    putCachedLyrics(cacheKey, cacheValue);
+    if (preference) putCachedLyrics(rotationCacheKey, cacheValue);
+  };
+  const cached = preference ? null : (getCachedLyrics(rotationCacheKey) || getCachedLyrics(cacheKey));
   if (cached?.lines?.length) {
     if (deferred && cached.needsAI) expirePrefetch(id);
     const lines = finalizeLines(cached.lines, {
@@ -1604,6 +1838,7 @@ async function runLyricsForId(id, ai, deferred) {
       lyricSource: cached.lyricSource,
       translationSource: cached.translationSource,
     });
+    recordLyricsTrace(trace, cached);
     return lines.length ? { lines } : {};
   }
 
@@ -1618,12 +1853,23 @@ async function runLyricsForId(id, ai, deferred) {
 
   let appleParsed = null;
   let resolvedAppleId = isCatalogSong(id) ? id : "";
+  let appleTransientError = null;
 
   if (isCatalogSong(id)) {
-    const found = await fetchAppleForSongId(client, id, params, language);
-    if (found) {
-      appleParsed = found.parsed;
-      resolvedAppleId = found.resolvedId;
+    try {
+      const found = await fetchAppleForSongId(client, id, params, language);
+      if (found) {
+        appleParsed = found.parsed;
+        resolvedAppleId = found.resolvedId;
+      }
+    } catch (err) {
+      if (mode === "smart" && isTransientAppleError(err)) {
+        appleTransientError = err;
+      } else if (isTransientAppleError(err)) {
+        throw temporaryLyricsError();
+      } else {
+        throw err;
+      }
     }
   }
 
@@ -1647,7 +1893,8 @@ async function runLyricsForId(id, ai, deferred) {
     const raw = cleanAppleLines;
     const lyricSource = raw.length ? "apple" : "";
     const translationSource = raw.length && appleHasTr ? "apple" : "";
-    if (raw.length) putCachedLyrics(cacheKey, { lines: raw, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    if (raw.length) putCurrentLyrics({ lines: raw, lyricSource, translationSource });
     const lines = finalizeLines(raw, { chineseVariant, targetLang, lyricSource, translationSource });
     if (lines.length) return { lines };
     const meta = cachedMeta ?? await resolveTrackMeta(resolvedAppleId, client);
@@ -1657,12 +1904,21 @@ async function runLyricsForId(id, ai, deferred) {
   if (mode === "smart" && appleParsed && appleSatisfiesRequest(appleParsed, targetLang, sourceLangHint)) {
     const lyricSource = "apple";
     const translationSource = appleHasTr ? "apple" : "";
-    putCachedLyrics(cacheKey, { lines: cleanAppleLines, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    putCurrentLyrics({ lines: cleanAppleLines, lyricSource, translationSource });
     const lines = finalizeLines(cleanAppleLines, { chineseVariant, targetLang, lyricSource, translationSource });
     return lines.length ? { lines } : {};
   }
 
-  const meta = await resolveTrackMeta(resolvedAppleId || id, client);
+  let meta;
+  try {
+    meta = await resolveTrackMeta(resolvedAppleId || id, client);
+  } catch (err) {
+    if (!isTransientAppleError(err)) throw err;
+    if (appleTransientError) meta = cachedMeta;
+    else throw temporaryLyricsError();
+  }
+  if (appleTransientError && !meta) throw appleTransientError;
   // Cold-start instrumental guard: if Apple returned no lyrics and freshly fetched track metadata
   // reports audioLocale === "zxx" (hasLyrics !== true) or an instrumental title, skip all 9 sources & MT.
   if (!appleParsed && meta && isInstrumentalTrack(meta).instrumental) {
@@ -1672,9 +1928,11 @@ async function runLyricsForId(id, ai, deferred) {
     const raw = cleanAppleLines;
     const lyricSource = raw.length ? "apple" : "";
     const translationSource = raw.length && appleHasTr ? "apple" : "";
-    if (raw.length) putCachedLyrics(cacheKey, { lines: raw, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    if (raw.length) putCurrentLyrics({ lines: raw, lyricSource, translationSource });
     const lines = finalizeLines(raw, { chineseVariant, targetLang, lyricSource, translationSource });
-    return lines.length ? { lines } : {};
+    if (lines.length) return { lines };
+    throw temporaryLyricsError();
   }
 
   const result = await resolveMultiSourceLines({
@@ -1686,10 +1944,19 @@ async function runLyricsForId(id, ai, deferred) {
     mode,
     targetLang,
     translateMode,
+    preference,
     check: () => client.check(),
   });
   if (ai && !ai.current()) throw new Error("Lyrics settings changed");
-  if (result.lines.length && result.cacheable !== false) putCachedLyrics(cacheKey, result);
+  recordLyricsTrace(trace, result);
+  if (appleTransientError) {
+    // The fallback is useful for this request, while the prior host result may
+    // have been a temporary failure. Remove that stale entry and avoid putting
+    // the degraded result in the plugin's persistent lyric cache.
+    try { host.cache?.invalidate?.("lyrics/" + id); } catch { /* best effort */ }
+    result.cacheable = false;
+  }
+  if (result.lines.length && (result.cacheable !== false || preference)) putCurrentLyrics(result);
   const lines = finalizeLines(result.lines, {
     chineseVariant,
     targetLang,
@@ -1697,13 +1964,20 @@ async function runLyricsForId(id, ai, deferred) {
     translationSource: result.translationSource,
   });
   if (deferred && result.needsAI) expirePrefetch(id);
-  if (!lines.length && result.completeMiss) return statusLine("No lyrics available");
+  if (!lines.length) {
+    if (appleTransientError) throw appleTransientError;
+    // A complete miss is permanent only when Apple explicitly says the track
+    // has no lyrics. Provider failures without that flag must stay retryable.
+    if (result.completeMiss && meta?.hasLyrics === false) return statusLine("No lyrics available");
+    throw temporaryLyricsError();
+  }
   return lines.length ? { lines } : {};
 }
 
 export async function lyrics({ id } = {}) {
   const key = String(id ?? "").trim();
   if (!key || !hasSession()) return {};
+  await syncPlaybackBeforeLyricsRequest();
   noteActive();
   let ai = selectAI(resolveLyricsMode(), resolveAutoTranslateMode(), resolveTargetTranslationLang());
   let deferred = false;
@@ -1715,24 +1989,36 @@ export async function lyrics({ id } = {}) {
   const inflightKey = `id|${deferred}|${key}|${resolveLyricsMode()}|${resolveTargetTranslationLang()}|${aiCacheMode(resolveAutoTranslateMode(),ai)}|${resolveChineseVariant()}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
   const startedAt = Date.now();
-  const job = runLyricsForId(key, ai, deferred)
+  const trace = {};
+  const job = runLyricsForId(key, ai, deferred, () => inflightLyrics.get(inflightKey) === job, trace)
     .then((res) => {
       diagEvent("lyrics", "id_done", {
         id: isCatalogSong(key) ? key : "library",
         mode: resolveLyricsMode(),
+        ...lyricsDiagFields(trace, res),
         lines: res?.lines?.length ?? 0,
         ms: Date.now() - startedAt,
       });
       return res;
     })
-    .catch((err) => {
+    .catch(async (err) => {
       diagEvent("lyrics", "id_fail", {
         id: isCatalogSong(key) ? key : "library",
         code: err?.code || "error",
         status: err?.status || 0,
         ms: Date.now() - startedAt,
       });
-      throw err;
+      const status = lyricsErrorStatus(err);
+      if (status === "Lyrics temporarily unavailable") {
+        if (!deferred && await isCurrentSong(key)
+            && inflightLyrics.get(inflightKey) === job
+            && Date.now() - temporaryLyricsToastAt >= TEMPORARY_LYRICS_TOAST_THROTTLE_MS) {
+          temporaryLyricsToastAt = Date.now();
+          try { host.ui?.toast?.(t(status)); } catch { /* best effort */ }
+        }
+        return Promise.reject(err);
+      }
+      return status ? statusLine(status) : Promise.reject(err);
     })
     .finally(() => {
       if (inflightLyrics.get(inflightKey) === job) inflightLyrics.delete(inflightKey);
@@ -1872,7 +2158,16 @@ async function lookupAppleOfficial(query, targetLang = null) {
   return { parsed, songId, songMeta };
 }
 
-async function runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai }) {
+async function runLookupLyrics(query, {
+  mode,
+  targetLang,
+  translateMode,
+  chineseVariant,
+  putCurrentLyrics,
+  ai,
+  preference = null,
+  trace = null,
+}) {
   // Explicit instrumental title/album short-circuit (0 network requests).
   if (isInstrumentalTrack(query).instrumental) return null;
 
@@ -1908,14 +2203,16 @@ async function runLookupLyrics(query, { mode, targetLang, translateMode, chinese
     const raw = cleanAppleLines;
     const lyricSource = raw.length ? "apple" : "";
     const translationSource = raw.length && appleHasTr ? "apple" : "";
-    if (raw.length) putCachedLyrics(cacheKey, { lines: raw, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    if (raw.length) putCurrentLyrics({ lines: raw, lyricSource, translationSource });
     const lines = finalizeLines(raw, { chineseVariant, targetLang, lyricSource, translationSource });
     return lines.length ? { lines } : null;
   }
   if (mode === "smart" && appleParsed && appleSatisfiesRequest(appleParsed, targetLang, sourceLangHint)) {
     const lyricSource = "apple";
     const translationSource = appleHasTr ? "apple" : "";
-    putCachedLyrics(cacheKey, { lines: cleanAppleLines, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    putCurrentLyrics({ lines: cleanAppleLines, lyricSource, translationSource });
     const lines = finalizeLines(cleanAppleLines, { chineseVariant, targetLang, lyricSource, translationSource });
     return lines.length ? { lines } : null;
   }
@@ -1924,7 +2221,8 @@ async function runLookupLyrics(query, { mode, targetLang, translateMode, chinese
     const raw = cleanAppleLines;
     const lyricSource = raw.length ? "apple" : "";
     const translationSource = raw.length && appleHasTr ? "apple" : "";
-    if (raw.length) putCachedLyrics(cacheKey, { lines: raw, lyricSource, translationSource });
+    recordLyricsTrace(trace, { lyricSource, translationSource });
+    if (raw.length) putCurrentLyrics({ lines: raw, lyricSource, translationSource });
     const lines = finalizeLines(raw, { chineseVariant, targetLang, lyricSource, translationSource });
     return lines.length ? { lines } : null;
   }
@@ -1947,10 +2245,12 @@ async function runLookupLyrics(query, { mode, targetLang, translateMode, chinese
     mode,
     targetLang,
     translateMode,
+    preference,
     check,
   });
   if (ai && !ai.current()) throw new Error("Lyrics settings changed");
-  if (result.lines.length && result.cacheable !== false) putCachedLyrics(cacheKey, result);
+  recordLyricsTrace(trace, result);
+  if (result.lines.length && result.cacheable !== false) putCurrentLyrics(result);
   const lines = finalizeLines(result.lines, {
     chineseVariant,
     targetLang,
@@ -1973,6 +2273,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
   const chineseVariant = resolveChineseVariant();
 
   if (mode === "apple-only" && !hasSession()) return null;
+  await syncPlaybackBeforeLyricsRequest();
   noteActive();
 
   const query = {
@@ -1981,6 +2282,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
     album: cleanAlbum,
     duration: Number(duration) || 0,
   };
+  const diagnosticKey = diagnosticMetaKey(query);
 
   const cacheKey = lyricsCacheKey({
     kind: "meta",
@@ -1992,7 +2294,24 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
     targetLang,
     translateMode: aiCacheMode(translateMode, ai),
   });
-  const cached = getCachedLyrics(cacheKey);
+  const rotationCacheKey = lyricsRotationCacheKey({
+    kind: "meta",
+    title: cleanTitle,
+    artists: cleanArtists,
+    album: cleanAlbum,
+    duration: query.duration,
+    mode,
+    targetLang,
+    translateMode,
+  });
+  const preference = activeLyricsPreference({
+    title: cleanTitle,
+    artists: cleanArtists,
+    album: cleanAlbum,
+    duration: query.duration,
+  }, sourceId);
+  let rotationSelectionLogged = false;
+  const cached = preference ? null : (getCachedLyrics(rotationCacheKey) || getCachedLyrics(cacheKey));
   if (cached?.lines?.length) {
     const lines = finalizeLines(cached.lines, {
       chineseVariant,
@@ -2006,10 +2325,37 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
   const inflightKey = `${cacheKey}|${chineseVariant}|${readSetting("lyricsSourceTag")}`;
   if (inflightLyrics.has(inflightKey)) return inflightLyrics.get(inflightKey);
   const startedAt = Date.now();
-  const job = runLookupLyrics(query, { mode, targetLang, translateMode, chineseVariant, cacheKey, ai })
+  const putCurrentLyrics = value => {
+    if (inflightLyrics.get(inflightKey) !== job) return;
+    if (preference && !rotationSelectionLogged) {
+      rotationSelectionLogged = true;
+      diagEvent("lyrics", "rotation_selected", {
+        kind: "meta",
+        key: diagnosticKey,
+        original: value?.lyricSource,
+        translation: value?.translationSource,
+      });
+    }
+    const cacheValue = cacheValueForLyrics(value, preference);
+    putCachedLyrics(cacheKey, cacheValue);
+    if (preference) putCachedLyrics(rotationCacheKey, cacheValue);
+  };
+  const trace = {};
+  const job = runLookupLyrics(query, {
+    mode,
+    targetLang,
+    translateMode,
+    chineseVariant,
+    putCurrentLyrics,
+    ai,
+    preference,
+    trace,
+  })
     .then((res) => {
       diagEvent("lyrics", "lookup_done", {
         mode,
+        key: diagnosticKey,
+        ...lyricsDiagFields(trace, res),
         lines: res?.lines?.length ?? 0,
         ms: Date.now() - startedAt,
       });
@@ -2018,6 +2364,7 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
     .catch((err) => {
       diagEvent("lyrics", "lookup_fail", {
         mode,
+        key: diagnosticKey,
         code: err?.code || "error",
         status: err?.status || 0,
         ms: Date.now() - startedAt,
@@ -2029,4 +2376,39 @@ export async function lookupLyrics({ title = "", artists = [], album = "", durat
     });
   inflightLyrics.set(inflightKey, job);
   return job;
+}
+
+export function refreshLyrics(track = {}) {
+  const id = String(track?.id ?? "").trim();
+  const provenance = peekLyricsProvenance({
+    id,
+    title: track?.name ?? "",
+    artists: Array.isArray(track?.artists) ? track.artists : [],
+  });
+  const preference = rememberRefreshPreference(track, provenance, sourceId);
+  diagEvent("lyrics", "refresh_preference", {
+    id: isCatalogSong(id) ? id : "library",
+    key: diagnosticMetaKey({
+      title: track?.name,
+      artists: track?.artists,
+      album: track?.album,
+      duration: track?.duration,
+    }),
+    recorded: preference ? "yes" : "no",
+    original: preference?.originalSources?.join("+"),
+    translation: preference?.translationSources?.join("+"),
+  });
+  const removed = evictLyricsForTrack({
+    id,
+    title: track?.name ?? "",
+    artists: Array.isArray(track?.artists) ? track.artists : [],
+  }, inflightLyrics);
+  if (id) {
+    try {
+      host.cache?.invalidate?.("lyrics/" + id);
+    } catch {
+      // Ignore host cache invalidation errors.
+    }
+  }
+  return removed;
 }

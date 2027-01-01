@@ -5,7 +5,7 @@
 import { BUNDLE_VARIANT, isLosslessPlatformBundled } from "./lossless-bundle.mjs";
 
 export const FEEDBACK_LOG_FILE = "feedback-log.txt";
-export const DIAG_VERSION = "0.2.5";
+export const DIAG_VERSION = "0.3.0";
 
 const MAX_EVENTS = 500;
 const MAX_SIDECAR_LINES = 200;
@@ -159,7 +159,7 @@ function buildHeaderSnapshot() {
   const aiKeys = [
     readSettingSafe("deepseekApiKey").trim() ? "deepseek" : "",
     readSettingSafe("openaiApiKey").trim() ? "openai" : "",
-    readSettingSafe("siliconflowApiKey").trim() ? "siliconflow" : "",
+    readSettingSafe("googleApiKey").trim() ? "gemini" : "",
   ].filter(Boolean).join(",") || "none";
 
   const losslessCapable = isLosslessPlatformBundled(platform, arch);

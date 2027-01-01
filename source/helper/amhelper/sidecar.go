@@ -84,6 +84,7 @@ type amdlPlan struct {
 	Keys         map[string]amdlKeyMaterial
 	IVSource     []byte
 	Meta         amdlPlanMeta
+	Loudness     *Loudness
 	ExpiresAt    time.Time
 }
 
@@ -117,6 +118,7 @@ type sidecarServer struct {
 	planCancel         context.CancelFunc
 	plans              map[string]*amdlPlan
 	inflight           map[string]*planCall
+	songEpochs         map[string]uint64
 }
 
 func newSidecarServer(cfg sidecarConfig, secret string) *sidecarServer {
@@ -133,8 +135,10 @@ func newSidecarServer(cfg sidecarConfig, secret string) *sidecarServer {
 	amdlClient := &http.Client{Transport: amdlTransport}
 
 	extTransport := http.DefaultTransport.(*http.Transport).Clone()
-	extTransport.MaxIdleConns = 16
-	extTransport.MaxIdleConnsPerHost = 8
+	extTransport.MaxIdleConns = 32
+	extTransport.MaxIdleConnsPerHost = 12
+	extTransport.TLSHandshakeTimeout = 5 * time.Second
+	extTransport.ResponseHeaderTimeout = 10 * time.Second
 	extTransport.IdleConnTimeout = 30 * time.Second
 	extClient := &http.Client{Transport: extTransport}
 
@@ -150,6 +154,7 @@ func newSidecarServer(cfg sidecarConfig, secret string) *sidecarServer {
 		planCancel:   planCancel,
 		plans:        map[string]*amdlPlan{},
 		inflight:     map[string]*planCall{},
+		songEpochs:   map[string]uint64{},
 	}
 }
 
@@ -238,12 +243,45 @@ func (s *sidecarServer) clearPlans() {
 	s.detectedStorefront = ""
 	clear(s.plans)
 	clear(s.inflight)
+	clear(s.songEpochs)
 	oldCancel := s.planCancel
 	s.planCtx, s.planCancel = context.WithCancel(context.Background())
 	s.planMu.Unlock()
 	if oldCancel != nil {
 		oldCancel()
 	}
+}
+
+func (s *sidecarServer) evictPlansForSong(adamID string) int {
+	if adamID == "" {
+		return 0
+	}
+	prefix := adamID + ":"
+	s.planMu.Lock()
+	defer s.planMu.Unlock()
+	if s.songEpochs == nil {
+		s.songEpochs = map[string]uint64{}
+	}
+	s.songEpochs[adamID]++
+	if len(s.songEpochs) > 1024 {
+		// Keep bounded memory if many unique songs are refreshed over a long session.
+		clear(s.songEpochs)
+		s.songEpochs[adamID] = 1
+	}
+	evicted := 0
+	for k := range s.plans {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.plans, k)
+			evicted++
+		}
+	}
+	for k := range s.inflight {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.inflight, k)
+			evicted++
+		}
+	}
+	return evicted
 }
 
 func validStorefrontCode(raw string) string {
@@ -428,6 +466,9 @@ func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case pathname == "/apple-music/amdl/songUrl" && r.Method == http.MethodPost:
 		s.handleSongURL(w, r)
+
+	case pathname == "/apple-music/amdl/refresh" && r.Method == http.MethodPost:
+		s.handleRefreshSong(w, r)
 
 	case pathname == "/apple-music/amdl/probe" && r.Method == http.MethodPost:
 		s.handleProbe(w, r)
@@ -1201,18 +1242,29 @@ func (s *sidecarServer) fetchRange(ctx context.Context, targetURL string, offset
 		return []byte{}, nil
 	}
 	rangeHeader := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
+	// Small header/moof probes (<= 64 KiB) use a short per-attempt timeout so a
+	// single stalled CDN socket aborts and retries promptly instead of burning
+	// the entire songUrl preparation budget.
+	attemptTimeout := 25 * time.Second
+	if length <= 64*1024 {
+		attemptTimeout = 4 * time.Second
+	}
 	var lastErr error
 	for attempt := 0; attempt <= 3; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		reqCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 		if err != nil {
 			cancel()
 			return nil, withoutURL(err)
 		}
 		req.Header.Set("Range", rangeHeader)
+		if attempt > 0 && length <= 64*1024 {
+			// Avoid reusing a half-dead keep-alive connection after a stall.
+			req.Close = true
+		}
 		res, err := s.extClient.Do(req)
 		if err == nil {
 			if res.StatusCode == http.StatusPartialContent || (res.StatusCode == http.StatusOK && offset == 0) {
@@ -1246,10 +1298,11 @@ func (s *sidecarServer) fetchRange(ctx context.Context, targetURL string, offset
 			lastErr = withoutURL(err)
 		}
 		if attempt < 3 {
+			backoff := time.Duration(150*(attempt+1)) * time.Millisecond
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(200*(attempt+1)) * time.Millisecond):
+			case <-time.After(backoff):
 			}
 		}
 	}
@@ -1347,6 +1400,11 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 	if err != nil {
 		return nil, err
 	}
+	var loudness *Loudness
+	if l, ok := readLoudness(initBytes); ok {
+		lCopy := l
+		loudness = &lCopy
+	}
 	// Never serve a non-ALAC (e.g. AAC) stream on the online lossless path.
 	if initInfo.Codec != "alac" {
 		return nil, fmt.Errorf("STREAM_NOT_ALAC:init codec is %s", initInfo.Codec)
@@ -1370,7 +1428,7 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 	segs := r.Segments
 	built := make([]amdlFragment, len(segs))
 	errs := make([]error, len(segs))
-	workers := 4
+	workers := 8
 	if len(segs) < workers {
 		workers = len(segs)
 	}
@@ -1544,7 +1602,7 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 		allSamples = append(allSamples, built[i].Samples...)
 	}
 
-	mp4Head, _, err := sidecarBuildMp4Head(initInfo, allSamples)
+	mp4Head, _, err := sidecarBuildMp4Head(initInfo, allSamples, loudness)
 	if err != nil {
 		return nil, err
 	}
@@ -1567,6 +1625,7 @@ func (s *sidecarServer) loadAmdlPlan(ctx context.Context, amdlBase, adamID, leve
 			RequestedQuality: r.RequestedQuality,
 			FallbackReason:   r.FallbackReason,
 		},
+		Loudness:  loudness,
 		ExpiresAt: time.Now().Add(10 * time.Minute),
 	}, nil
 }
@@ -1652,11 +1711,12 @@ func (s *sidecarServer) getAmdlPlan(ctx context.Context, amdlBase, adamID, level
 	call := &planCall{done: make(chan struct{})}
 	s.inflight[key] = call
 	epoch := s.planEpoch
+	songEpoch := s.songEpochs[adamID]
 	parentCtx := s.planCtx
 	s.planMu.Unlock()
 
 	go func() {
-		loadCtx, cancel := context.WithTimeout(parentCtx, 20*time.Second)
+		loadCtx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 		plan, err := s.loadAmdlPlan(loadCtx, amdlBase, adamID, level)
 		cancel()
 
@@ -1664,7 +1724,7 @@ func (s *sidecarServer) getAmdlPlan(ctx context.Context, amdlBase, adamID, level
 		if s.inflight[key] == call {
 			delete(s.inflight, key)
 		}
-		if err == nil && s.planEpoch == epoch {
+		if err == nil && s.planEpoch == epoch && s.songEpochs[adamID] == songEpoch {
 			s.storePlanLocked(key, plan, time.Now())
 		}
 		call.plan = plan
@@ -1712,7 +1772,7 @@ func (s *sidecarServer) handleSongURL(w http.ResponseWriter, r *http.Request) {
 	if params.MaxRate >= 192000 {
 		level = "hires"
 	}
-	planCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	planCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	plan, err := s.getAmdlPlan(planCtx, a.base, params.ID, level)
 	if err != nil {
@@ -1729,12 +1789,38 @@ func (s *sidecarServer) handleSongURL(w http.ResponseWriter, r *http.Request) {
 		sanitizeLogField(plan.Meta.RequestedQuality), sanitizeLogField(plan.Meta.FallbackReason), totalSize, len(plan.Fragments)))
 	streamURL := fmt.Sprintf("http://127.0.0.1:%d%s/apple-music/stream-amdl?adamId=%s&level=%s",
 		s.getConfig().Port, s.secretPrefix, url.QueryEscape(params.ID), level)
-	sidecarSendJSON(w, http.StatusOK, map[string]any{
+	bitRate := plan.Meta.Bitrate
+	if bitRate <= 0 && totalSize > 0 && plan.Meta.DurationMs > 0 {
+		bitRate = int((totalSize * 8 * 1000) / int64(plan.Meta.DurationMs))
+	}
+	resp := map[string]any{
 		"code":  200,
 		"url":   streamURL,
 		"codec": codec,
 		"size":  totalSize,
-	})
+	}
+	if bitRate > 0 {
+		resp["bitRate"] = bitRate
+	}
+	if plan.Loudness != nil {
+		resp["loudness"] = plan.Loudness
+	}
+	sidecarSendJSON(w, http.StatusOK, resp)
+}
+
+func (s *sidecarServer) handleRefreshSong(w http.ResponseWriter, r *http.Request) {
+	var params struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&params)
+	id := strings.TrimSpace(params.ID)
+	if id == "" {
+		sidecarSendJSON(w, http.StatusBadRequest, map[string]any{"code": 400, "message": "missing id"})
+		return
+	}
+	evicted := s.evictPlansForSong(id)
+	s.perfLog(fmt.Sprintf("amdlRefresh %s evicted=%d", sanitizeLogField(id), evicted))
+	sidecarSendJSON(w, http.StatusOK, map[string]any{"code": 200, "ok": true, "evicted": evicted})
 }
 
 func sidecarParseRange(header string, size int64) (int64, int64, bool) {

@@ -33,6 +33,7 @@ import {
   splitLyricLines,
   timedNonEmptyLRCLines,
 } from "./lyrics-format.mjs";
+import { sourceIsDemoted } from "./lyrics-preference.mjs";
 
 const DURATION_FIT_TOLERANCE = 0.25;
 const LYRIC_OVERSHOOT_TOLERANCE_SECS = 5;
@@ -691,7 +692,45 @@ function hasNativeJKScript(lrc) {
   return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(String(lrc ?? ""));
 }
 
-export function rankLyricCandidates(query, candidates, { targetLang = "", mode = "smart", priorityOrder = [] } = {}) {
+function candidateTranslationSource(candidate) {
+  return candidate?.trFrom || (candidate?.tr ? candidate.source : "");
+}
+
+function annotateSourcePreference(candidate, preference, targetLang) {
+  candidate.originalDemoted = sourceIsDemoted(candidate.source, preference, "original");
+  candidate.translationDemoted = Boolean(
+    targetLang && sourceIsDemoted(candidateTranslationSource(candidate), preference, "translation"),
+  );
+  return candidate;
+}
+
+function compareRankedCandidates(a, b, { targetLang = "", mode = "smart", priorityOrder = [] } = {}) {
+  const aValid = a.score >= 0;
+  const bValid = b.score >= 0;
+  if (aValid !== bValid) return aValid ? -1 : 1;
+  if (Boolean(a.originalDemoted) !== Boolean(b.originalDemoted)) {
+    return a.originalDemoted ? 1 : -1;
+  }
+  if (targetLang && Boolean(a.translationDemoted) !== Boolean(b.translationDemoted)) {
+    return a.translationDemoted ? 1 : -1;
+  }
+  if (mode === "priority" && priorityOrder.length) {
+    const orderRank = (src) => {
+      const i = priorityOrder.indexOf(src);
+      return i >= 0 ? i : priorityOrder.length;
+    };
+    const diff = orderRank(a.source) - orderRank(b.source);
+    if (diff !== 0) return diff;
+  }
+  return b.score - a.score;
+}
+
+export function rankLyricCandidates(query, candidates, {
+  targetLang = "",
+  mode = "smart",
+  priorityOrder = [],
+  preference = null,
+} = {}) {
   const durationSecs = Number(query.durationSecs) || (Number(query.duration) > 0 ? Number(query.duration) / 1000 : 0);
   const { peerCounts, corroborated } = computeConsensus(candidates, durationSecs);
   const ranked = candidates.map((candidate, idx) => ({
@@ -702,6 +741,7 @@ export function rankLyricCandidates(query, candidates, { targetLang = "", mode =
       targetLang,
     }),
   }));
+  ranked.forEach((candidate) => annotateSourcePreference(candidate, preference, targetLang));
 
   // Authoritative Apple Music ground-truth guard: when we already have verified Apple official
   // lyrics for this exact song (e.g. lyrics({ id })), a third-party candidate whose lyrics do NOT
@@ -736,24 +776,14 @@ export function rankLyricCandidates(query, candidates, { targetLang = "", mode =
     }
   }
 
-  if (mode === "priority" && priorityOrder.length) {
-    const orderRank = (src) => {
-      const i = priorityOrder.indexOf(src);
-      return i >= 0 ? i : priorityOrder.length;
-    };
-    ranked.sort((a, b) => {
-      const aValid = a.score >= 0;
-      const bValid = b.score >= 0;
-      if (aValid !== bValid) return aValid ? -1 : 1;
-      const diff = orderRank(a.source) - orderRank(b.source);
-      if (diff !== 0) return diff;
-      return b.score - a.score;
-    });
-  } else {
-    ranked.sort((a, b) => b.score - a.score);
-  }
+  ranked.sort((a, b) => compareRankedCandidates(a, b, { targetLang, mode, priorityOrder }));
 
-  applyBorrowedTranslations(ranked, targetLang, { sourceLang: query.audioLocale ?? "" });
+  applyBorrowedTranslations(ranked, targetLang, {
+    sourceLang: query.audioLocale ?? "",
+    preference,
+  });
+  ranked.forEach((candidate) => annotateSourcePreference(candidate, preference, targetLang));
+  ranked.sort((a, b) => compareRankedCandidates(a, b, { targetLang, mode, priorityOrder }));
   return ranked;
 }
 
@@ -958,8 +988,16 @@ export function borrowedTranslation(lyrics, donorLyrics, donorTr, { allowPartial
 }
 
 // Port of Lyrimuse borrowtranslation.go applyBorrowedTranslations (two-pass: strict 1:1 full first, then best semantic/partial fallback).
-export function applyBorrowedTranslations(ranked, targetLang, { sourceLang = "" } = {}) {
+export function applyBorrowedTranslations(ranked, targetLang, { sourceLang = "", preference = null } = {}) {
   if (!targetLang) return;
+  const translationDonors = () => ranked.slice()
+    .filter((candidate) => candidate?.score >= 0 && candidate?.lyrics && candidate?.tr && !candidate?.trFrom)
+    .sort((a, b) => {
+      const aDemoted = sourceIsDemoted(a.source, preference, "translation");
+      const bDemoted = sourceIsDemoted(b.source, preference, "translation");
+      if (aDemoted !== bDemoted) return aDemoted ? 1 : -1;
+      return b.score - a.score;
+    });
   // Pass 1: borrow strict 1:1 full translations onto top candidates lacking a full translation.
   for (let i = 0; i < ranked.length; i++) {
     const r = ranked[i];
@@ -968,9 +1006,8 @@ export function applyBorrowedTranslations(ranked, targetLang, { sourceLang = "" 
       continue;
     }
     let bestFull = null;
-    for (let j = 0; j < ranked.length; j++) {
-      const d = ranked[j];
-      if (j === i || d.score < 0 || !d.lyrics || !d.tr || d.trFrom) continue;
+    for (const d of translationDonors()) {
+      if (d === r) continue;
       if (baseLang(d.trLang) !== baseLang(targetLang)) continue;
       const borrowed = borrowedTranslation(r.lyrics, d.lyrics, d.tr);
       if (!borrowed.ok) continue;
@@ -1002,9 +1039,8 @@ export function applyBorrowedTranslations(ranked, targetLang, { sourceLang = "" 
     });
     if (curCov.tier !== "none" || curCov.semanticTier !== "none") continue;
     let bestPartial = null;
-    for (let j = 0; j < ranked.length; j++) {
-      const d = ranked[j];
-      if (j === i || d.score < 0 || !d.lyrics || !d.tr || d.trFrom) continue;
+    for (const d of translationDonors()) {
+      if (d === r) continue;
       if (baseLang(d.trLang) !== baseLang(targetLang)) continue;
       const borrowed = borrowedTranslation(r.lyrics, d.lyrics, d.tr, { allowPartial: true });
       if (!borrowed.ok) continue;

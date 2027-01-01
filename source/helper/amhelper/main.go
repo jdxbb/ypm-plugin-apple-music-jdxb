@@ -117,6 +117,11 @@ func watchEOF(in io.Reader) <-chan struct{} {
 }
 
 func main() {
+	// The host checks the plugin's program permission before starting us.
+	// A login preflight needs no input, account access, files or listener.
+	if len(os.Args) == 2 && os.Args[1] == "--check-permission" {
+		return
+	}
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("amhelper ")
 	in := bufio.NewReader(os.Stdin)

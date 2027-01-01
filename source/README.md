@@ -1,10 +1,16 @@
 # 源码与构建材料
 
-插件的 ES 模块直接位于仓库根目录。原生助手对应的本地 Go 和 Swift 源码位于 helper/。MyGo 上游固定快照位于 upstream/，补丁位于 patches/。上游许可随快照提供，插件及依赖许可见根目录 LICENSE 和 THIRD_PARTY_NOTICES.md。
+插件的 ES 模块直接位于仓库根目录。原生助手对应的本地 Go 和 Swift 源码位于 `source/helper/`。补丁位于 `source/patches/`，构建脚本位于 `source/scripts/`。上游许可随快照提供，插件及依赖许可见根目录 `LICENSE` 和 `THIRD_PARTY_NOTICES.md`。
 
-上游提交为 b5e4f25f21fba4ff1c93ec9c5df0e2f8d5d3f7ac。构建脚本记录了本项目使用的构建步骤。Go、Swift 和 Node 的版本及目标平台要求见脚本。脚本保留开发工作区相对路径，重建时需按脚本路径布局放置文件，并准备上游依赖。
+这些构建材料来自 0.3.0 发布候选开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
 
-这些构建材料来自开发工作区。发行包中的助手与工作区助手逐文件 SHA-256 相同。历史构建环境及全部输入的逐项重现尚未独立验证。
+## 0.3.0 双仓库分发与发布候选 / Dual-repository distribution and release candidate
+
+0.3.0 继续使用 YesPlayMusic 3.2.0 的双仓库分发约束。主仓库内置 `amdl-darwin-arm64` 与 `amdl-windows-amd64.exe`，副仓库内置 `amdl-linux-amd64` 与 `amdl-darwin-amd64`。四个平台使用补丁版 `amdl v2.7.0`，统一纯 Go 助手源码位于 `source/helper/amhelper/`。主包和副包相对 0.2.5 仅新增 `generativelanguage.googleapis.com` 网络权限，没有新增进程、IPC 或播放器权限。
+
+对应包的完整输入摘要见 [主仓构建摘要](jdxb.apple-music-0.3.0.zip.build.json) 与发布 Release 中的副仓构建摘要。完整插件文档、更新说明和使用指南位于仓库根目录。
+
+Starting with 0.3.0, the same dual-repository layout continues for YesPlayMusic 3.2.0. The primary repository carries the Apple Silicon and Windows AMDL binaries, while the companion repository carries Linux x64 and Intel Mac. Relative to 0.2.5, 0.3.0 adds only the intentional `generativelanguage.googleapis.com` network permission and adds no process, IPC, or player permission.
 
 ## 0.2.5 双仓库分发与 Linux x64 / macOS Intel 在线无损 / Dual-repository distribution & Linux x64 / Intel Mac lossless
 

@@ -240,3 +240,24 @@ export function resetNetGuardForTest() {
     if (w) w.cancelled = true;
   }
 }
+
+// Also bound work performed before fetch (shared token refresh, host slot wait).
+// A timeout rejects the caller even if the underlying operation ignores abort.
+export async function withDeadline(deadline, operation) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw makeTimeoutError();
+  const controller = new AbortController();
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = makeTimeoutError();
+      reject(err);
+      controller.abort(err);
+    }, remaining);
+  });
+  try {
+    return await Promise.race([operation(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -78,7 +78,7 @@ async function fetchText(url, signal) {
   return response.text();
 }
 
-async function refreshDeveloperToken(rejected = "") {
+async function refreshDeveloperToken(rejected = "", outerSignal = null) {
   if (developerTokenRefresh) return developerTokenRefresh;
   if (
     rejected &&
@@ -91,7 +91,7 @@ async function refreshDeveloperToken(rejected = "") {
     const cached = cachedDeveloperToken();
     if (cached && cached !== rejected) return cached;
 
-    const signal = AbortSignal.timeout(15_000);
+    const signal = outerSignal ?? AbortSignal.timeout(15_000);
     const page = await fetchText(`${webOrigin}/us/browse`, signal);
     const find = (text) => (text.match(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]+/g) ?? [])
       .find((candidate) => candidate !== rejected && validDeveloperToken(candidate));
@@ -101,7 +101,10 @@ async function refreshDeveloperToken(rejected = "") {
     ].slice(0, 12);
     for (const path of scripts) {
       if (token) break;
-      const script = await fetchText(webOrigin + path, signal).catch(() => "");
+      const script = await fetchText(webOrigin + path, signal).catch((err) => {
+        if (signal?.aborted) throw err;
+        return "";
+      });
       token = find(script);
     }
     if (!token) {
@@ -110,6 +113,7 @@ async function refreshDeveloperToken(rejected = "") {
       throw error("failed", "Could not read the Apple Music web player token.");
     }
     developerTokenRefreshFailAt = 0;
+    if (signal?.aborted) throw signal.reason ?? error("failed", "Could not read the Apple Music web player token.");
     developerTokenValue = token;
     host.storage.set(developerTokenKey, token);
     diagEvent("api", "dev_token_ok", { refreshed: rejected ? "yes" : "no" });
@@ -125,12 +129,12 @@ async function refreshDeveloperToken(rejected = "") {
   }
 }
 
-async function developerToken(fresh = false, rejected = "") {
+async function developerToken(fresh = false, rejected = "", signal = null) {
   if (!fresh) {
     const cached = cachedDeveloperToken();
     if (cached && cached !== rejected) return cached;
   }
-  return refreshDeveloperToken(rejected);
+  return refreshDeveloperToken(rejected, signal);
 }
 
 /** 供 sidecar(登录页「账号连接」检查)使用的开发者令牌;无缓存时现取。 */
@@ -144,7 +148,7 @@ export function checkedApiPath(path) {
     url.origin !== apiOrigin ||
     url.username ||
     url.password ||
-    !/^\/v1\/(?:me(?:\/|$)|catalog(?:\/|$)|storefronts$)/.test(url.pathname)
+    !/^\/v1\/(?:me(?:\/|$)|catalog(?:\/|$)|editorial(?:\/|$)|storefronts$)/.test(url.pathname)
   ) {
     throw error("failed", "Apple Music returned an invalid API link.");
   }
@@ -252,7 +256,7 @@ export async function probeCatalogHealth({ storefront = "us", token = "", signal
   const sf = /^[a-z]{2}$/i.test(storefront) ? storefront.toLowerCase() : "us";
   let activeToken = token;
   try {
-    if (!activeToken) activeToken = await developerToken();
+    if (!activeToken) activeToken = await developerToken(false, "", signal);
     await appleRequest(
       checkedApiPath(`/v1/catalog/${sf}/charts?types=songs&limit=1`).href,
       activeToken,
@@ -275,36 +279,43 @@ export async function requestApple(
   url,
   { userToken = "", check, skipCatalogProbe = false, probeStorefront = "us", ...options } = {},
 ) {
-  const token = await developerToken();
+  const token = await developerToken(false, "", options.signal);
+  const checkRequest = () => {
+    check?.();
+    if (options.signal?.aborted) throw options.signal.reason ?? error("failed", "Apple Music request failed.");
+  };
+  // Let fetch receive an already-aborted signal. The host uses this to release
+  // its request slot immediately, while the post-request check still prevents
+  // an aborted operation from publishing a result.
   check?.();
   try {
     const result = await appleRequest(url, token, userToken, options);
-    check?.();
+    checkRequest();
     return result;
   } catch (err) {
-    check?.();
+    checkRequest();
     const isAuthStatus = (err?.status === 401 || err?.status === 403) && !err?.nonAppleBody;
     if (!isAuthStatus) throw err;
     if (!userToken) {
       if (err.status !== 401 && err.status !== 403) throw err;
-      const refreshed = await developerToken(true, token);
-      check?.();
+      const refreshed = await developerToken(true, token, options.signal);
+      checkRequest();
       const result = await appleRequest(url, refreshed, "", options);
-      check?.();
+      checkRequest();
       return result;
     }
     if (skipCatalogProbe) throw err;
     const probe = await probeCatalogHealth({ storefront: probeStorefront, token });
-    check?.();
+    checkRequest();
     if (probe.ok) {
       err.developerTokenValid = true;
       throw err;
     }
     if ((probe.status === 401 || probe.status === 403) && !probe.nonAppleBody) {
-      const refreshed = await developerToken(true, token);
-      check?.();
+      const refreshed = await developerToken(true, token, options.signal);
+      checkRequest();
       const result = await appleRequest(url, refreshed, userToken, options);
-      check?.();
+      checkRequest();
       return result;
     }
     err.developerTokenValid = false;

@@ -9,9 +9,11 @@ import {
   userAgent,
   webOrigin,
 } from "./apple-api.mjs";
-import { localizeJapaneseTrackTitles } from "./jp-titles.mjs";
+import { dedupeAlbumRecords } from "./album-dedupe.mjs";
+import { localizeJapaneseAlbumTitles, localizeJapaneseTrackTitles } from "./jp-titles.mjs";
 import { artworkUrl, toItem, toTrack } from "./models.mjs";
 import { diagEvent } from "./diag.mjs";
+import { notifyPlatformOnce } from "./lossless-bundle.mjs";
 
 export { error, publicCatalog } from "./apple-api.mjs";
 
@@ -19,7 +21,9 @@ const sessionKey = "appleMusicAccount";
 const profileKey = "appleMusicProfile";
 const signedOutManualKey = "appleMusicSignedOutManualToken";
 const versionCacheKey = "appleMusicPluginCacheVersion";
-export const pluginCacheVersion = "0.2.5";
+const similarCacheVersionKey = "appleMusicSimilarCacheVersion";
+export const similarCacheVersion = "station-radio-v3";
+export const pluginCacheVersion = "0.3.0";
 export const ALL_DATA_CACHE_ROOTS = [
   "home",
   "browse",
@@ -242,13 +246,27 @@ function saveVerifiedSession(session, generation, storefront) {
 export async function account() {
   const metadataCacheKey = "appleMusicEquivalentMetadataCache";
   if (host.cache?.invalidate) {
+    let dataCacheInvalidated = false;
+    const similarCacheNeedsMigration = host.storage.get(similarCacheVersionKey) !== similarCacheVersion;
     if (!host.storage.get(metadataCacheKey)) {
       host.cache.invalidate(ALL_DATA_CACHE_ROOTS);
       host.storage.set(metadataCacheKey, true);
       host.storage.set(versionCacheKey, pluginCacheVersion);
+      dataCacheInvalidated = true;
     } else if (host.storage.get(versionCacheKey) !== pluginCacheVersion) {
       host.cache.invalidate(ALL_DATA_CACHE_ROOTS);
       host.storage.set(versionCacheKey, pluginCacheVersion);
+      dataCacheInvalidated = true;
+    }
+    if (similarCacheNeedsMigration && !dataCacheInvalidated) {
+      host.cache.invalidate(["similar"]);
+    }
+    if (similarCacheNeedsMigration) {
+      diagEvent("similar", "cache_migrated", {
+        algorithm: similarCacheVersion,
+        scope: dataCacheInvalidated ? "all" : "similar",
+      }, { flush: true });
+      host.storage.set(similarCacheVersionKey, similarCacheVersion);
     }
   }
 
@@ -375,7 +393,7 @@ export async function signIn() {
   if (typeof host.webSignIn !== "function") {
     throw error(
       "unsupported",
-      "This version of YesPlayMusic can't show Apple Music's sign-in page.",
+      "This version of YesPlayMusic can't open the Apple Music login window.",
     );
   }
 
@@ -497,12 +515,29 @@ export async function testConnection({ settings = {}, deadline } = {}) {
   );
 }
 
+export function appleApiLanguage() {
+  const raw = typeof host?.language === "function" ? String(host.language() ?? "").trim() : "";
+  const lower = raw.toLowerCase();
+  if (!raw || lower === "zh" || lower === "zh-cn" || lower === "zh-hans" || lower === "zh-hans-cn") return "zh-Hans-CN";
+  if (lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo" || lower.startsWith("zh-hant")) return "zh-Hant-TW";
+  return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(raw) ? raw : "en-US";
+}
+
+function replayTimezoneOffset() {
+  const mins = -new Date().getTimezoneOffset();
+  const sign = mins >= 0 ? "+" : "-";
+  const abs = Math.abs(mins);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${sign}${hh}:${mm}`;
+}
+
 async function hydrateReplayResources(client, kind, ids, include = "") {
   const byId = new Map();
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return byId;
   const library = kind.startsWith("library-");
-  const get = library ? client.get : publicCatalog;
+  const get = library || kind === "playlists" ? client.get : publicCatalog;
   const base = library ? `/v1/me/library/${kind.slice(8)}` : `/v1/catalog/${client.storefront}/${kind}`;
   for (let offset = 0; offset < unique.length; offset += 100) {
     const batch = unique.slice(offset, offset + 100);
@@ -535,28 +570,125 @@ async function hydrateReplayResources(client, kind, ids, include = "") {
   return byId;
 }
 
-export async function fetchReplay(client) {
-  const body = await client.get(
-    "/v1/me/music-summaries?filter%5Byear%5D=latest&views=top-songs,top-albums,top-artists",
-  ).catch((err) => {
-    if (err?.code === "unavailable" || err?.status === 404) return null;
-    return null;
+export async function fetchReplayPeriods(client) {
+  const params = new URLSearchParams({
+    "omit[resource]": "autos",
+    "fields[music-summaries]": "period,year,month,name",
+    period: "year,all-time",
+    with: "emptyCurrentYear",
+    "format[resources]": "map",
+    platform: "web",
+    l: appleApiLanguage(),
+    timezone: replayTimezoneOffset(),
   });
-  const summary = (body?.data ?? []).find((item) => item?.type === "music-summaries");
-  if (!summary) return null;
-  const year = summary.attributes?.year;
+  const body = await client.get(`/v1/me/music-summaries/search?${params}`).catch(() => null);
+  const resources = body?.resources && typeof body.resources === "object" ? body.resources : null;
+  const resolveRef = (ref) => {
+    if (!ref || typeof ref !== "object") return null;
+    const mapped = ref.type && ref.id ? resources?.[ref.type]?.[ref.id] : null;
+    return mapped ?? ref;
+  };
+  const years = new Set();
+  let hasAllTime = false;
+  for (const raw of body?.data ?? []) {
+    const entry = resolveRef(raw);
+    if (!entry) continue;
+    const period = String(entry.attributes?.period ?? "").toLowerCase();
+    const id = String(entry.id ?? "").toLowerCase();
+    if (period === "all-time" || id === "all-time") {
+      hasAllTime = true;
+      continue;
+    }
+    const yearVal = Number(entry.attributes?.year ?? (/^year-(\d{4})$/.exec(id)?.[1] ?? 0));
+    if (Number.isInteger(yearVal) && yearVal >= 2015 && yearVal <= 2100) {
+      years.add(yearVal);
+    }
+  }
+  const sortedYears = [...years].sort((a, b) => b - a);
+  diagEvent("replay", "periods", {
+    years: sortedYears.join(",") || "none",
+    allTime: hasAllTime ? "yes" : "no",
+  });
+  return { years: sortedYears, hasAllTime };
+}
+
+function replaySummaryPath(target) {
+  if (target === "all-time") {
+    const params = new URLSearchParams({
+      "omit[resource]": "autos",
+      views: "top-songs,top-albums,top-artists",
+      "include[music-summaries]": "playlist",
+      "include[song-period-summaries]": "song",
+      "include[album-period-summaries]": "album",
+      "include[artist-period-summaries]": "artist",
+      "limit[top-songs]": "15",
+      "limit[top-albums]": "10",
+      "limit[top-artists]": "10",
+      "format[resources]": "map",
+      platform: "web",
+      l: appleApiLanguage(),
+    });
+    return `/v1/me/music-summaries/all-time?${params}`;
+  }
+  if (/^\d{4}$/.test(String(target ?? ""))) {
+    const params = new URLSearchParams({
+      "omit[resource]": "autos",
+      views: "top-songs,top-albums,top-artists,top-playlists",
+      "include[music-summaries]": "playlist",
+      "include[song-period-summaries]": "song",
+      "include[album-period-summaries]": "album",
+      "include[artist-period-summaries]": "artist",
+      "include[playlist-period-summaries]": "playlist",
+      "limit[top-songs]": "15",
+      "limit[top-albums]": "10",
+      "limit[top-artists]": "10",
+      "limit[top-playlists]": "10",
+      "format[resources]": "map",
+      platform: "web",
+      l: appleApiLanguage(),
+    });
+    return `/v1/me/music-summaries/year-${target}?${params}`;
+  }
+  return "/v1/me/music-summaries?filter%5Byear%5D=latest&views=top-songs,top-albums,top-artists";
+}
+
+export async function fetchReplay(client, { target = "latest", allowLatestFallback = false } = {}) {
+  if (allowLatestFallback && target !== "latest") {
+    const replay = await fetchReplay(client, { target });
+    return replay ?? fetchReplay(client);
+  }
+  const body = await client.get(replaySummaryPath(target)).catch(() => null);
+  client.check();
+  const extractSummary = (payload) => {
+    const resMap = payload?.resources && typeof payload.resources === "object" ? payload.resources : null;
+    const resolve = (ref) => {
+      if (!ref || typeof ref !== "object") return null;
+      const mapped = ref.type && ref.id ? resMap?.[ref.type]?.[ref.id] : null;
+      return mapped ?? ref;
+    };
+    const found = (payload?.data ?? []).map(resolve).find((item) => item?.type === "music-summaries");
+    return found ? { summary: found, resolve } : null;
+  };
+  const parsed = extractSummary(body);
+  if (!parsed) return null;
+  const { summary, resolve } = parsed;
+  const period = String(summary.attributes?.period ?? (target === "all-time" ? "all-time" : "year")).toLowerCase();
+  const year = summary.attributes?.year ?? (/^\d{4}$/.test(String(target ?? "")) ? Number(target) : undefined);
   const views = summary.views ?? {};
   const unwrap = (entry, rels, types) => {
-    if (!entry) return null;
-    if (types.includes(entry.type)) {
-      return { resource: entry, plays: entry.attributes?.playCount };
+    const node = resolve(entry);
+    if (!node) return null;
+    if (types.includes(node.type)) {
+      return { resource: node, plays: node.attributes?.playCount };
     }
     for (const rel of rels) {
-      const linked = entry.relationships?.[rel]?.data?.find((item) => types.includes(item?.type));
+      const linked = (node.relationships?.[rel]?.data ?? [])
+        .map(resolve)
+        .find((item) => types.includes(item?.type));
       if (linked) {
         return {
           resource: linked,
-          plays: entry.attributes?.playCount ?? linked.attributes?.playCount,
+          plays: node.attributes?.playCount ?? linked.attributes?.playCount,
         };
       }
     }
@@ -565,23 +697,35 @@ export async function fetchReplay(client) {
   const rawSongs = (views["top-songs"]?.data ?? [])
     .map((entry) => unwrap(entry, ["song", "songs"], ["songs", "library-songs"]))
     .filter(Boolean);
-  const rawAlbums = (views["top-albums"]?.data ?? [])
+  const rawAlbums = dedupeAlbumRecords((views["top-albums"]?.data ?? [])
     .map((entry) => unwrap(entry, ["album", "albums"], ["albums", "library-albums"]))
-    .filter(Boolean);
+    .filter(Boolean));
   const rawArtists = (views["top-artists"]?.data ?? [])
     .map((entry) => unwrap(entry, ["artist", "artists"], ["artists", "library-artists"]))
     .filter(Boolean);
+  const rawTopPlaylists = (views["top-playlists"]?.data ?? [])
+    .map((entry) => unwrap(entry, ["playlist", "playlists"], ["playlists", "library-playlists"]))
+    .filter(Boolean);
+  const rawReplayPlaylist = (summary.relationships?.playlist?.data ?? [])
+    .map(resolve)
+    .find((item) => item?.type === "playlists" || item?.type === "library-playlists") ?? null;
 
   const needsSong = (r) => !r.attributes?.name || !r.attributes?.artwork || (r.type === "songs" && !r.attributes?.playParams);
   const needsItem = (r) => !r.attributes?.name || !r.attributes?.artwork;
+  const allPlaylists = [
+    ...(rawReplayPlaylist ? [rawReplayPlaylist] : []),
+    ...rawTopPlaylists.map(({ resource }) => resource),
+  ];
 
-  const [songsMap, libSongsMap, albumsMap, libAlbumsMap, artistsMap, libArtistsMap] = await Promise.all([
+  const [songsMap, libSongsMap, albumsMap, libAlbumsMap, artistsMap, libArtistsMap, playlistsMap, libPlaylistsMap] = await Promise.all([
     hydrateReplayResources(client, "songs", rawSongs.filter(({ resource: r }) => r.type === "songs" && needsSong(r)).map(({ resource: r }) => r.id), "artists,albums"),
     hydrateReplayResources(client, "library-songs", rawSongs.filter(({ resource: r }) => r.type === "library-songs" && needsSong(r)).map(({ resource: r }) => r.id), "catalog,artists,albums"),
     hydrateReplayResources(client, "albums", rawAlbums.filter(({ resource: r }) => r.type === "albums" && needsItem(r)).map(({ resource: r }) => r.id), "artists"),
     hydrateReplayResources(client, "library-albums", rawAlbums.filter(({ resource: r }) => r.type === "library-albums" && needsItem(r)).map(({ resource: r }) => r.id), "catalog,artists"),
     hydrateReplayResources(client, "artists", rawArtists.filter(({ resource: r }) => r.type === "artists" && needsItem(r)).map(({ resource: r }) => r.id)),
     hydrateReplayResources(client, "library-artists", rawArtists.filter(({ resource: r }) => r.type === "library-artists" && needsItem(r)).map(({ resource: r }) => r.id), "catalog"),
+    hydrateReplayResources(client, "playlists", allPlaylists.filter((r) => r.type === "playlists" && needsItem(r)).map((r) => r.id)),
+    hydrateReplayResources(client, "library-playlists", allPlaylists.filter((r) => r.type === "library-playlists" && needsItem(r)).map((r) => r.id)),
   ]);
   client.check();
 
@@ -612,23 +756,54 @@ export async function fetchReplay(client) {
       plays: Number.isInteger(found.plays) && found.plays > 0 ? found.plays : 0,
     });
   }
-  if (!tracks.length && !albums.length && !artists.length) return null;
+  const topPlaylists = [];
+  for (const found of rawTopPlaylists) {
+    const map = found.resource.type === "library-playlists" ? libPlaylistsMap : playlistsMap;
+    const hydrated = map.get(found.resource.id) ?? found.resource;
+    const item = toItem(hydrated, client.storefront);
+    if (item.name) topPlaylists.push(item);
+  }
+  let replayPlaylist = null;
+  if (rawReplayPlaylist) {
+    const map = rawReplayPlaylist.type === "library-playlists" ? libPlaylistsMap : playlistsMap;
+    const hydrated = map.get(rawReplayPlaylist.id) ?? rawReplayPlaylist;
+    const item = toItem(hydrated, client.storefront);
+    if (item.name) replayPlaylist = item;
+  }
+  if (!tracks.length && !albums.length && !artists.length && !topPlaylists.length && !replayPlaylist) return null;
   return {
-    year: typeof year === "number" || typeof year === "string" ? String(year) : "",
+    period,
+    year: period === "all-time" ? "" : (typeof year === "number" || typeof year === "string" ? String(year) : ""),
     tracks,
     albums,
     artists,
+    topPlaylists,
+    ...(replayPlaylist ? { playlist: replayPlaylist } : {}),
   };
 }
 
 export async function profile() {
+  void notifyPlatformOnce();
   const session = requireSession("Sign in to browse your Apple Music library.");
   const generation = sessionGeneration;
   const client = makeClient(session, generation);
-  const [, replayResult, playlistResult] = await Promise.allSettled([
+  // library.mjs imports this module for the personal client. Load its count
+  // helpers after account initialization to keep that dependency one-way.
+  const { favoriteAlbumsTotal, favoriteSongsTotal } = await import("./library.mjs");
+  const favoritesMode = host.setting("libraryMode") !== "full";
+  const playlistRequest = client.get("/v1/me/library/playlists?limit=100").catch(() => null);
+  const songsCountRequest = favoritesMode
+    ? playlistRequest.then((page) => favoriteSongsTotal(client, page?.data))
+    : client.get("/v1/me/library/songs?limit=1").catch(() => null);
+  const albumsCountRequest = favoritesMode
+    ? favoriteAlbumsTotal(client)
+    : client.get("/v1/me/library/albums?limit=1").catch(() => null);
+  const [, replayResult, playlistResult, songsCountResult, albumsCountResult] = await Promise.allSettled([
     rememberProfile(session, generation),
     fetchReplay(client),
-    client.get("/v1/me/library/playlists?limit=100").catch(() => null),
+    playlistRequest,
+    songsCountRequest,
+    albumsCountRequest,
   ]);
   const { name, imageUrl } = asAccount(currentSession(session.id, generation));
   const saved = host.storage.get(profileKey);
@@ -636,12 +811,28 @@ export async function profile() {
   if (replay?.tracks?.length) {
     await localizeJapaneseTrackTitles(replay.tracks, session.storefront);
   }
+  if (replay?.albums?.length) {
+    await localizeJapaneseAlbumTitles(replay.albums, replay.tracks ?? [], session.storefront, { client });
+  }
+  client.check();
   const ownPlaylists = playlistResult.status === "fulfilled"
     ? (playlistResult.value?.data ?? [])
       .filter((entry) => entry?.type === "library-playlists" && entry.id && entry.attributes)
       .map((entry) => toItem(entry, session.storefront))
       .filter((item) => item.mine)
     : [];
+  const metaTotal = (settled) => {
+    const value = settled?.status === "fulfilled" ? settled.value : null;
+    const total = typeof value === "number" ? value : value?.meta?.total;
+    return Number.isInteger(total) && total > 0 ? total : 0;
+  };
+  const songsTotal = metaTotal(songsCountResult);
+  const albumsTotal = metaTotal(albumsCountResult);
+  const playlistsTotal = Math.max(metaTotal(playlistResult), ownPlaylists.length);
+  const stats = [];
+  if (songsTotal > 0) stats.push({ label: host.t("Songs"), value: songsTotal, link: "songs" });
+  if (albumsTotal > 0) stats.push({ label: host.t("Albums"), value: albumsTotal, link: "albums" });
+  if (playlistsTotal > 0) stats.push({ label: host.t("Playlists"), value: playlistsTotal, link: "playlists" });
   const facts = [
     {
       label: host.t("Account storefront"),
@@ -658,12 +849,8 @@ export async function profile() {
       ? { signature: saved.signature }
       : {}),
     facts,
-    ...(ownPlaylists.length
-      ? {
-          stats: [{ label: host.t("Playlists"), value: ownPlaylists.length, link: "playlists" }],
-          playlists: ownPlaylists,
-        }
-      : {}),
+    ...(stats.length ? { stats } : {}),
+    ...(ownPlaylists.length ? { playlists: ownPlaylists } : {}),
     ...(replay?.artists.length ? { topArtists: replay.artists } : {}),
     ...(replay?.tracks.length
       ? {
@@ -695,7 +882,7 @@ function makeClient(session, generation = sessionGeneration) {
       ...extra,
       method,
       body,
-      signal,
+      signal: signal ?? extra?.signal,
     });
   return {
     id: session.id,
@@ -703,10 +890,10 @@ function makeClient(session, generation = sessionGeneration) {
     check,
     get: (path, { signal, skipCatalogProbe } = {}) =>
       request("GET", path, undefined, signal, { skipCatalogProbe }),
-    post: (path, body) => request("POST", path, body),
-    put: (path, body) => request("PUT", path, body),
-    patch: (path, body) => request("PATCH", path, body),
-    delete: (path) => request("DELETE", path),
+    post: (path, body, extra) => request("POST", path, body, undefined, extra),
+    put: (path, body, extra) => request("PUT", path, body, undefined, extra),
+    patch: (path, body, extra) => request("PATCH", path, body, undefined, extra),
+    delete: (path, extra) => request("DELETE", path, undefined, undefined, extra),
   };
 }
 

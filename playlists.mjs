@@ -104,7 +104,7 @@ export function removeFromPlaylist({ id, trackIds }) {
     } catch (err) {
       if (removed > 0 && err?.code !== "signIn") {
         diagEvent("playlists", "remove_partial_fail", { removed, total: ids.size, status: err?.status || 0 }, { flush: true });
-        throw error("failed", "Some changes succeeded, but the remaining tracks could not be removed. Refresh and try again.");
+        throw error("failed", host.t("Some tracks were not removed. Refresh and retry."));
       }
       diagEvent("playlists", "remove_fail", { status: err?.status || 0, code: err?.code || "error" });
       throw err;

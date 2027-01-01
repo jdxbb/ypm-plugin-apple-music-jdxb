@@ -16,7 +16,8 @@ import (
 	"net/http"
 )
 
-// Loudness is a track's loudness and peak, as its tlou says.
+// Loudness is a track's loudness and peak, as its tlou (and optional album
+// alou) says.
 type Loudness struct {
 	// LKFS is its integrated loudness, by ITU-R BS.1770 (DRC's program
 	// loudness); 0 where it doesn't say.
@@ -24,6 +25,10 @@ type Loudness struct {
 	// Peak is its true peak, or its sample peak where it says only that,
 	// linear: 1 is full scale. 0 where it says neither.
 	Peak float64 `json:"peak,omitempty"`
+	// AlbumLKFS and AlbumPeak are the album's integrated loudness and peak,
+	// from alou in the same ludt box; 0 where absent.
+	AlbumLKFS float64 `json:"albumLkfs,omitempty"`
+	AlbumPeak float64 `json:"albumPeak,omitempty"`
 }
 
 // programLoudness is the measurement of DRC's method_definition 1.
@@ -34,12 +39,28 @@ const programLoudness = 1
 // false where it has none.
 func readLoudness(head []byte) (l Loudness, ok bool) {
 	b := head
-	for _, typ := range []string{"moov", "trak", "udta", "ludt", "tlou"} {
+	for _, typ := range []string{"moov", "trak", "udta", "ludt"} {
 		if b, ok = childBox(b, typ); !ok {
 			return Loudness{}, false
 		}
 	}
-	return parseTlou(b)
+	var hasTrack, hasAlbum bool
+	if tlou, found := childBox(b, "tlou"); found {
+		if tl, tok := parseTlou(tlou); tok {
+			l.LKFS, l.Peak = tl.LKFS, tl.Peak
+			hasTrack = true
+		}
+	}
+	if alou, found := childBox(b, "alou"); found {
+		if al, aok := parseTlou(alou); aok {
+			l.AlbumLKFS, l.AlbumPeak = al.LKFS, al.Peak
+			hasAlbum = true
+		}
+	}
+	if !hasTrack && !hasAlbum {
+		return Loudness{}, false
+	}
+	return l, true
 }
 
 // childBox is the body of the first box of the type among boxes.
@@ -171,4 +192,52 @@ func fetchLoudness(ctx context.Context, client *http.Client, mediaURL string, he
 	}
 	l, _ := readLoudness(head)
 	return &l, nil
+}
+
+// replayGainTargetLKFS matches Apple Sound Check's -16 LKFS reference and
+// plugin/playback.mjs's loudnessGain calculation so embedded MP4 ReplayGain
+// tags and AudioStream.gain stay identical.
+const replayGainTargetLKFS = -16.0
+
+func replayGainDB(lkfs float64) (float64, bool) {
+	if math.IsNaN(lkfs) || math.IsInf(lkfs, 0) || lkfs == 0 {
+		return 0, false
+	}
+	return math.Round((replayGainTargetLKFS-lkfs)*100) / 100, true
+}
+
+func makeItunesFreeformAtom(name, value string) []byte {
+	mean := mp4MakeFullBox("mean", 0, 0, []byte("com.apple.iTunes"))
+	nameBox := mp4MakeFullBox("name", 0, 0, []byte(name))
+	dataBox := mp4MakeBox("data", mp4U32(1), mp4U32(0), []byte(value))
+	return mp4MakeBox("----", mean, nameBox, dataBox)
+}
+
+// buildReplayGainUdta builds a moov/udta/meta/ilst container with standard
+// iTunes ReplayGain freeform atoms so libmpv/libavformat honors
+// --replaygain=track|album directly on decrypted ALAC and AAC streams.
+func buildReplayGainUdta(l *Loudness) []byte {
+	if l == nil {
+		return nil
+	}
+	var atoms [][]byte
+	if g, ok := replayGainDB(l.LKFS); ok {
+		atoms = append(atoms, makeItunesFreeformAtom("replaygain_track_gain", fmt.Sprintf("%+.2f dB", g)))
+		if !math.IsNaN(l.Peak) && !math.IsInf(l.Peak, 0) && l.Peak > 0 {
+			atoms = append(atoms, makeItunesFreeformAtom("replaygain_track_peak", fmt.Sprintf("%.6f", l.Peak)))
+		}
+	}
+	if ag, ok := replayGainDB(l.AlbumLKFS); ok {
+		atoms = append(atoms, makeItunesFreeformAtom("replaygain_album_gain", fmt.Sprintf("%+.2f dB", ag)))
+		if !math.IsNaN(l.AlbumPeak) && !math.IsInf(l.AlbumPeak, 0) && l.AlbumPeak > 0 {
+			atoms = append(atoms, makeItunesFreeformAtom("replaygain_album_peak", fmt.Sprintf("%.6f", l.AlbumPeak)))
+		}
+	}
+	if len(atoms) == 0 {
+		return nil
+	}
+	hdlr := mp4MakeFullBox("hdlr", 0, 0, mp4U32(0), []byte("mdir"), []byte("appl"), make([]byte, 8), []byte{0})
+	ilst := mp4MakeBox("ilst", atoms...)
+	meta := mp4MakeFullBox("meta", 0, 0, hdlr, ilst)
+	return mp4MakeBox("udta", meta)
 }

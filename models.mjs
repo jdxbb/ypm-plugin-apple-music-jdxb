@@ -1,8 +1,42 @@
 import { rememberTrackMeta } from "./lyrics-meta.mjs";
 
+// Keep the source resource alongside mapped UI objects without exposing raw
+// Apple payloads in the plugin model. Japanese release restoration uses this
+// metadata later when a shelf only contains an album card.
+const itemSourceResources = new WeakMap();
+
+export function getItemSourceResource(item) {
+  return item && typeof item === "object" ? itemSourceResources.get(item) : undefined;
+}
+
 export const isCatalogSong = (id) => typeof id === "string" && /^\d+$/.test(id);
 export const isLibrarySong = (id) => typeof id === "string" && /^i\.[\w-]+$/.test(id);
 export const isSongResource = (item) => item?.type === "songs" || item?.type === "library-songs";
+
+// Keep the last confirmed favorite state by catalog identity for resources
+// whose current response omits the relationship fields. Album resource IDs
+// remain unchanged because the UI uses them to choose catalog versus library
+// detail and playback paths.
+const albumFavoriteStates = new Map();
+
+function albumKey(storefront, catalogId) {
+  return `${String(storefront ?? "").toLowerCase()}:${String(catalogId ?? "")}`;
+}
+
+export function rememberAlbumFavoriteState(storefront, catalogId, saved) {
+  if (!/^[a-z]{2}$/i.test(String(storefront ?? "")) || !/^\d+$/.test(String(catalogId ?? "")) ||
+      typeof saved !== "boolean") return;
+  albumFavoriteStates.set(albumKey(storefront, catalogId), saved);
+}
+
+export function knownAlbumFavoriteState(storefront, catalogId) {
+  const key = albumKey(storefront, catalogId);
+  return albumFavoriteStates.has(key) ? albumFavoriteStates.get(key) : undefined;
+}
+
+export function clearAlbumFavoriteState() {
+  albumFavoriteStates.clear();
+}
 
 const albumKinds = new Set(["album", "single", "ep", "compilation"]);
 
@@ -30,11 +64,16 @@ export function contentRating(value) {
 }
 
 function artistLinks(resource, storefront, fallback, fallbackName) {
-  const artists = resource.relationships?.artists?.data ?? [];
+  const linkedCatalog = resource.relationships?.catalog?.data?.find((item) => item?.type === "albums");
+  const catalogArtists = linkedCatalog?.relationships?.artists?.data ?? [];
+  const artists = catalogArtists.length ? catalogArtists : (resource.relationships?.artists?.data ?? []);
+  const catalogArtistName = artists.length === 1 ? linkedCatalog?.attributes?.artistName : undefined;
   const links = artists.flatMap((artist) => {
     if (artist.type !== "artists" && artist.type !== "library-artists") return [];
     const id = artist.type === "artists" ? `${storefront}:${artist.id}` : artist.id;
-    const name = artist.attributes?.name ?? (artists.length === 1 ? fallbackName : "");
+    const name = (catalogArtists.length ? artist.attributes?.name : catalogArtistName)
+      ?? artist.attributes?.name
+      ?? (artists.length === 1 ? fallbackName : "");
     const imageUrl = artworkUrl(artist.attributes?.artwork);
     return name && artist.id ? [{ id, name, ...(imageUrl ? { imageUrl } : {}) }] : [];
   });
@@ -42,9 +81,34 @@ function artistLinks(resource, storefront, fallback, fallbackName) {
     : [{ id: `${storefront}:${fallback}:${fallbackName}`, name: fallbackName }];
 }
 
+function favoriteFlag(attrs) {
+  if (!attrs || typeof attrs !== "object") return undefined;
+  if (typeof attrs.inFavorites === "boolean") return attrs.inFavorites;
+  if (typeof attrs.isFavorite === "boolean") return attrs.isFavorite;
+  if (typeof attrs.personalRating === "number") return attrs.personalRating === 1;
+  return undefined;
+}
+
+function combinedFavoriteFlag(...attrsList) {
+  let known = false;
+  for (const attrs of attrsList) {
+    const flag = favoriteFlag(attrs);
+    if (flag === true) return true;
+    if (flag === false) known = true;
+  }
+  return known ? false : undefined;
+}
+
 export function toItem(resource, storefront, size) {
   const a = resource.attributes ?? {};
   const linkedCatalog = resource.relationships?.catalog?.data?.[0];
+  const linkedAlbum = resource.relationships?.catalog?.data?.find((entry) =>
+    entry?.type === "albums" && /^\d+$/.test(String(entry?.id ?? "")));
+  const linkedLibrary = resource.relationships?.library?.data?.find((entry) =>
+    entry?.type === "library-albums" && /^l\.[\w.-]+$/.test(String(entry?.id ?? "")));
+  const catalogAlbumId = resource.type === "albums" && /^\d+$/.test(String(resource.id ?? ""))
+    ? String(resource.id)
+    : linkedAlbum?.id;
   const artwork = a.artwork ?? linkedCatalog?.attributes?.artwork;
   const item = { id: resource.id, name: a.name ?? "" };
   const imageUrl = artworkUrl(artwork, size);
@@ -66,7 +130,15 @@ export function toItem(resource, storefront, size) {
     if (typeof a.copyright === "string") item.copyright = a.copyright;
     const rating = contentRating(a.contentRating ?? linkedCatalog?.attributes?.contentRating);
     if (rating) item.contentRating = rating;
-    if (!catalog) item.saved = true;
+    const linkedLibraries = resource.relationships?.library?.data ?? [];
+    const favorite = combinedFavoriteFlag(
+      a,
+      linkedCatalog?.attributes,
+      ...linkedLibraries.map((entry) => entry?.attributes),
+    );
+    if (catalogAlbumId && typeof favorite === "boolean") rememberAlbumFavoriteState(storefront, catalogAlbumId, favorite);
+    const remembered = catalogAlbumId ? knownAlbumFavoriteState(storefront, catalogAlbumId) : undefined;
+    item.saved = (typeof favorite === "boolean" ? favorite : remembered) === true;
   } else if (resource.type === "playlists" || resource.type === "library-playlists") {
     item.description = a.description?.standard ?? a.description?.short ?? "";
     const shortNote = a.editorialNotes?.short?.trim() || a.description?.short?.trim() || "";
@@ -85,11 +157,16 @@ export function toItem(resource, storefront, size) {
     item.trackCount = a.trackCount ?? 0;
   } else if (resource.type === "artists" || resource.type === "library-artists") {
     if (resource.type === "artists") item.id = `${storefront}:${item.id}`;
-    const favorite = typeof a.inFavorites === "boolean" ? a.inFavorites
+    const rating = typeof a.personalRating === "number" ? a.personalRating
+      : typeof linkedCatalog?.attributes?.personalRating === "number" ? linkedCatalog.attributes.personalRating
+      : undefined;
+    const favorite = typeof rating === "number" ? rating === 1
+      : typeof a.inFavorites === "boolean" ? a.inFavorites
       : typeof linkedCatalog?.attributes?.inFavorites === "boolean" ? linkedCatalog.attributes.inFavorites
       : a.isFavorite;
     if (typeof favorite === "boolean") item.following = favorite;
   }
+  itemSourceResources.set(item, resource);
   return item;
 }
 
@@ -108,6 +185,8 @@ export function toTrack(song, storefront, size) {
   const album = song.relationships?.albums?.data?.[0];
   const catalogAttributes = linkedCatalog?.attributes;
   const linkAlbum = (a.url ?? catalogAttributes?.url)?.match(/^https:\/\/music\.apple\.com\/([a-z]{2})\/album\/(?:[^/]+\/)?(\d+)/i);
+  const linkedAlbum = album?.relationships?.catalog?.data?.find((entry) =>
+    entry?.type === "albums" && /^\d+$/.test(String(entry?.id ?? "")));
   const albumId = album?.type === "library-albums" ? album.id
     : album?.type === "albums" ? `${storefront}:${album.id}`
     : linkAlbum ? `${linkAlbum[1].toLowerCase()}:${linkAlbum[2]}` : "";

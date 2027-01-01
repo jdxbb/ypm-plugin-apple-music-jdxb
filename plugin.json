@@ -1,7 +1,7 @@
 {
   "id": "jdxb.apple-music",
   "name": "Apple Music (jdxb)",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "author": "jdxb",
   "repository": "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
   "icon": "icon.png",
@@ -54,7 +54,7 @@
       "api.mymemory.translated.net",
       "api.deepseek.com",
       "api.openai.com",
-      "api.siliconflow.cn",
+      "generativelanguage.googleapis.com",
       "xfverse.fun"
     ],
     "process": [
@@ -140,6 +140,23 @@
       ]
     },
     {
+      "key": "libraryMode",
+      "label": "Library content",
+      "type": "select",
+      "default": "favorites",
+      "help": "Show favorite songs and albums or show all. Artists and playlists stay the same.",
+      "options": [
+        {
+          "value": "favorites",
+          "label": "My favorites"
+        },
+        {
+          "value": "full",
+          "label": "Full library"
+        }
+      ]
+    },
+    {
       "key": "mediaUserToken",
       "label": "Media User Token",
       "type": "text",
@@ -150,7 +167,7 @@
       "type": "select",
       "label": "Playback quality",
       "default": "hires",
-      "help": "Enable Run native programs and Save before signing in for lossless. Falls back to AAC when unavailable.",
+      "help": "For all playback, enable “Run local programs” and click Save before signing in. If lossless is unavailable, playback falls back to AAC.",
       "options": [
         {
           "value": "aac",
@@ -327,8 +344,8 @@
           "label": "GPT-5.4 mini (paid)"
         },
         {
-          "value": "glm",
-          "label": "GLM-4 9B (free)"
+          "value": "gemini",
+          "label": "Gemini 3.6 Flash (paid)"
         }
       ]
     },
@@ -352,10 +369,10 @@
       "help": "Stored in local plugin settings. Used only for api.openai.com."
     },
     {
-      "key": "siliconflowApiKey",
-      "label": "SiliconFlow API Key",
+      "key": "googleApiKey",
+      "label": "Google Gemini API Key",
       "type": "password",
-      "help": "GLM-4-9B-0414. Stored locally, only for api.siliconflow.cn."
+      "help": "Gemini 3.6 Flash. Stored locally, only for generativelanguage.googleapis.com."
     },
     {
       "key": "lyricsSourceTag",

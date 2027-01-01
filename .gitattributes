@@ -1,0 +1,6 @@
+# Unified patches contain single-space context lines; preserve their syntax.
+patches/*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+plugin/mygo-playback.mjs text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.sh text eol=lf

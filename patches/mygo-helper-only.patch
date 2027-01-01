@@ -1,0 +1,489 @@
+diff --git a/src/playback.ts b/src/playback.ts
+--- a/src/playback.ts
++++ b/src/playback.ts
+@@ -1,38 +1,28 @@
+-// Playing a song whole: the web player's playlist for it, its key from
+-// Apple's license server, and amhelper taking the encryption off as the
+-// audio comes in, or ffmpeg where the plugin's zip has no amhelper.
++// Resolve Apple Music AAC and uploads for YesPlayMusic.
+ 
+-import { helperBase, helperMissing } from "./amhelper.ts";
+-import { request } from "./api.ts";
+-import { LICENSE, PLAYBACK, UA, WIDEVINE_SYSTEM } from "./constants.ts";
+-import { ffmpeg } from "./ffmpeg.ts";
+-import { losslessStream } from "./lossless.ts";
+-import { soundCheck, type Loudness } from "./soundcheck.ts";
+-import { needAccount } from "./session.ts";
++import { UA, WIDEVINE_SYSTEM } from "./constants.ts";
+ import type { LicenseBody, WebPlaybackBody } from "./types/apple.ts";
+-import type { Stream } from "./types/music.ts";
+-import { codeOf, fail, isCatalogID, isLibrarySong, sleep, t } from "./util.ts";
++import { fail, t } from "./util.ts";
+ import { b64decode, b64encode, equal, hex } from "./widevine/bytes.ts";
+ import { widevineChallenge } from "./widevine/cdm.ts";
++
++type PlaybackRequest = <T>(endpoint: "playback" | "license", body: object) => Promise<T>;
++type CheckAccount = () => void;
+ 
+ const signInAgain = () => fail("signIn", t("Apple Music didn't accept the sign-in. Sign in again."));
+ 
+ /** The web player's playlist of the song: its encrypted .mp4 and its Widevine key. */
+-async function webPlayback(id: string): Promise<string> {
+-  needAccount();
+-  const body = await request<WebPlaybackBody>(PLAYBACK, {
+-    method: "POST",
+-    body: { salableAdamId: id, language: "en-US" },
+-    userHeader: "X-Apple-Music-User-Token",
+-  });
++async function webPlayback(id: string, request: PlaybackRequest): Promise<string> {
++  const body = await request<WebPlaybackBody>("playback", { salableAdamId: id, language: "en-US" });
+   if (body?.failureType) {
+     const code = String(body.failureType);
+     if (code === "2002") throw signInAgain();
+     if (code === "3076" || code === "3077") {
+-      throw fail("unavailable", t("This song isn't available in your country or region"));
++      throw Object.assign(fail("unavailable", `${t("Apple Music's web player could not stream this song")} (${code})`), {
++        tryEquivalent: true,
++      });
+     }
+-    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
+-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
++    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
+   }
+   const song = body?.songList?.[0];
+   if (!song) throw fail("unavailable", t("Apple Music won't play this song"));
+@@ -41,27 +31,18 @@
+   return playlist;
+ }
+ 
+-// A song the listener uploaded is asked for by its library ID, as the web
+-// player asks for it. Apple answers a link to the file as uploaded, or as
+-// iTunes made it from theirs: AAC at 256 kbps in a plain .m4a, unencrypted.
+-// The link lasts a day, so it isn't kept. From one connection it comes at
+-// half the speed it plays at, so amhelper fetches it over several, and keeps
+-// it (helper/upload.go). Without amhelper it doesn't play: ffmpeg would
+-// fetch it over the one connection.
+-
+-/** The link Apple answers for the upload id, good for a day. */
+-async function uploadLink(id: string): Promise<string> {
+-  needAccount();
+-  const body = await request<WebPlaybackBody>(PLAYBACK, {
+-    method: "POST",
+-    body: { universalLibraryId: id, isLibrary: true, language: "en-US" },
+-    userHeader: "X-Apple-Music-User-Token",
++/** A short-lived link to the listener's uploaded M4A. */
++export async function uploadLink(id: string, request: PlaybackRequest): Promise<string> {
++  const body = await request<WebPlaybackBody>("playback", {
++    universalLibraryId: id, isLibrary: true, language: "en-US",
+   });
+   if (body?.failureType) {
+     const code = String(body.failureType);
+     if (code === "2002") throw signInAgain();
+-    const why = `${code}${body.customerMessage ? `: ${body.customerMessage}` : ""}`;
+-    throw fail("unavailable", `${t("Apple Music won't play this song")} (${why})`);
++    if (code === "3077") {
++      throw fail("unavailable", t("Apple Music's web player no longer offers this library track. If you have a local copy, add it to YesPlayMusic as a local file."));
++    }
++    throw fail("unavailable", `${t("Apple Music won't play this song")} (${code})`);
+   }
+   // Only the unencrypted .m4a: a song bought or matched comes as an .m4p,
+   // whose key this doesn't ask for.
+@@ -73,25 +54,6 @@
+     }
+   }
+   throw fail("unavailable", t("Apple Music won't play this song"));
+-}
+-
+-async function uploadStream(id: string): Promise<Stream> {
+-  const url = await uploadLink(id);
+-  let base: string;
+-  try {
+-    base = await helperBase();
+-  } catch (e) {
+-    if (codeOf(e)) throw e;
+-    throw fail("unavailable", t("Songs you uploaded play only through amhelper, which this platform's plugin lacks"));
+-  }
+-  const res = await fetch(`${base}/upload/${id}`, {
+-    method: "POST",
+-    headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify({ url }),
+-  });
+-  const body = (await res.json().catch(() => ({}))) as { size?: number; message?: string };
+-  if (!res.ok) throw new Error(`amhelper: ${body.message ?? res.status}`);
+-  return { url: `${base}/upload/${id}.m4a`, type: "m4a", quality: "high", bitRate: 256000, size: body.size };
+ }
+ 
+ function m3u8Attributes(line: string): Record<string, string> {
+@@ -111,7 +73,12 @@
+ }
+ 
+ async function mediaOf(playlistURL: string): Promise<Media> {
+-  const text = await (await fetch(playlistURL, { headers: { "User-Agent": UA } })).text();
++  const response = await fetch(playlistURL, {
++    headers: { "User-Agent": UA },
++    signal: AbortSignal.timeout(15000),
++  });
++  if (!response.ok) throw new Error(`${t("Apple Music request failed.")} (HTTP ${response.status})`);
++  const text = await response.text();
+   let keyURI = "";
+   let mapURI = "";
+   let seconds = 0;
+@@ -138,19 +105,15 @@
+ }
+ 
+ /** The song's content key, in hex, from Apple's license server. */
+-async function contentKey(id: string, keyURI: string, kid: Uint8Array): Promise<string> {
++async function contentKey(id: string, keyURI: string, kid: Uint8Array, request: PlaybackRequest): Promise<string> {
+   const session = widevineChallenge(kid);
+-  const body = await request<LicenseBody>(LICENSE, {
+-    method: "POST",
+-    body: {
+-      challenge: b64encode(session.challenge),
+-      uri: keyURI,
+-      "key-system": "com.widevine.alpha",
+-      adamId: id,
+-      isLibrary: false,
+-      "user-initiated": true,
+-    },
+-    userHeader: "X-Apple-Music-User-Token",
++  const body = await request<LicenseBody>("license", {
++    challenge: b64encode(session.challenge),
++    uri: keyURI,
++    "key-system": "com.widevine.alpha",
++    adamId: id,
++    isLibrary: false,
++    "user-initiated": true,
+   });
+   if (body?.failureType) {
+     const code = String(body.failureType);
+@@ -164,204 +127,18 @@
+   return hex(match.key);
+ }
+ 
+-// What it takes to play a song, once worked out: where its encrypted audio is,
+-// its key and its length. None changes, so they're kept, and a song played
+-// before starts without asking Apple anything. A few thousand of them are a
+-// few hundred kilobytes.
+-
+-const KEYS_KEPT = 3000;
+-
+-interface Kept {
+-  /** media */
+-  m: string;
+-  /** key */
+-  k: string;
+-  /** seconds, which songs kept by 0.2.6 and before lack */
+-  s?: number;
++export async function resolveAAC(
++  id: string,
++  request: PlaybackRequest,
++  checkAccount: CheckAccount,
++  previous?: { media: string; key: string },
++): Promise<{ media: string; key: string; seconds: number }> {
++  const playlist = await webPlayback(id, request);
++  checkAccount();
++  const { media, keyURI, kid, seconds } = await mediaOf(playlist);
++  checkAccount();
++  const key = previous?.media === media ? previous.key : await contentKey(id, keyURI, kid, request);
++  checkAccount();
++  return { media, key, seconds };
+ }
+ 
+-interface Resolved {
+-  media: string;
+-  key: string;
+-  seconds: number;
+-  /** Whether it was kept from before rather than asked for now. */
+-  kept: boolean;
+-}
+-
+-let keptSongs: Record<string, Kept> | null = null;
+-
+-function kept(): Record<string, Kept> {
+-  keptSongs ??= host.storage.get<Record<string, Kept>>("resolved") ?? {};
+-  return keptSongs;
+-}
+-
+-function remember(id: string, media: string, key: string, seconds: number): void {
+-  const all = kept();
+-  delete all[id];
+-  all[id] = { m: media, k: key, s: seconds };
+-  const ids = Object.keys(all);
+-  for (let i = 0; i < ids.length - KEYS_KEPT; i++) delete all[ids[i]];
+-  host.storage.set("resolved", all);
+-}
+-
+-function forget(id: string): void {
+-  const all = kept();
+-  if (all[id]) {
+-    delete all[id];
+-    host.storage.set("resolved", all);
+-  }
+-}
+-
+-const resolving = new Map<string, Promise<Resolved>>();
+-
+-/** Whether the song is worked out already, or being worked out. */
+-export const resolvedOrResolving = (id: string): boolean => !!kept()[id]?.s || resolving.has(id);
+-
+-/**
+- * The song's audio, key and length: kept, or from webPlayback, its playlist
+- * and a license. A song kept without its length has its playlist read again,
+- * and keeps its key if the audio is where it was. Asked for twice at once,
+- * as the app asks ahead, it's worked out once.
+- */
+-export function resolve(id: string): Promise<Resolved> {
+-  const song = kept()[id];
+-  if (song?.s) return Promise.resolve({ media: song.m, key: song.k, seconds: song.s, kept: true });
+-  let job = resolving.get(id);
+-  if (!job) {
+-    job = (async () => {
+-      const { media, keyURI, kid, seconds } = await mediaOf(await webPlayback(id));
+-      const key = song && song.m === media ? song.k : await contentKey(id, keyURI, kid);
+-      remember(id, media, key, seconds);
+-      return { media, key, seconds, kept: false };
+-    })();
+-    resolving.set(id, job);
+-    job.finally(() => resolving.delete(id)).catch(() => {});
+-  }
+-  return job;
+-}
+-
+-// amhelper takes the encryption off as the audio comes in from Apple, and
+-// serves it on this machine as a fragmented MP4 that says its length and
+-// skips the encoder's priming, which the app plays itself as it arrives. The
+-// AAC is copied as it is. The song is handed over first, with its key, in a
+-// request of its own: the address the app is given names the song only.
+-// amhelper opens the file at Apple as it's handed over, and says so if Apple
+-// has it no longer.
+-
+-async function viaHelper(base: string, id: string, song: Resolved): Promise<{ url: string; loudness?: Loudness }> {
+-  const res = await fetch(`${base}/aac/${id}`, {
+-    method: "POST",
+-    headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify({ media: song.media, key: song.key, seconds: song.seconds }),
+-  });
+-  if (!res.ok) {
+-    const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+-    // Only Apple no longer having the file is worth asking for the song afresh.
+-    throw Object.assign(new Error(`amhelper: ${body.message ?? res.status}`), { stale: body.code === "media" });
+-  }
+-  // How loud it is, from the file's header, which amhelper read as it opened it.
+-  const body = (await res.json().catch(() => ({}))) as { loudness?: Loudness };
+-  return { url: `${base}/aac/${id}.m4a`, loudness: body.loudness };
+-}
+-
+-// Where the plugin's zip has no amhelper, ffmpeg takes the encryption off,
+-// and answers the one request the app makes for it on this machine, as ADTS
+-// the app plays as it arrives. The audio is copied as it is. A fragmented MP4
+-// from ffmpeg says nothing of its length, and MyGo 0.1.22 reads one through
+-// before it plays; ADTS it takes its length for from the song's duration.
+-// The app keeps what it fetched in its own cache. No more than a few wait at
+-// a time, for songs skipped before the app asked for them.
+-
+-const SERVING_MOST = 3;
+-const serving: HostProcess[] = [];
+-
+-async function serve(media: string, key: string): Promise<string> {
+-  const bin = await ffmpeg();
+-  while (serving.length >= SERVING_MOST) serving.shift()?.kill();
+-  const port = 20000 + Math.floor(Math.random() * 40000);
+-  // prettier-ignore
+-  const proc = host.spawn(bin, [
+-    "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+-    "-user_agent", UA,
+-    "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+-    "-rw_timeout", "15000000",
+-    // Read straight through: seekable, ffmpeg first walks the fragments
+-    // with a request for each, 27 for a song, which took seconds to start.
+-    "-seekable", "0",
+-    "-decryption_key", key,
+-    "-i", media,
+-    "-map", "0:a:0", "-c", "copy",
+-    "-f", "adts",
+-    "-listen", "1", `http://127.0.0.1:${port}/`,
+-  ]);
+-  proc.closeStdin();
+-  serving.push(proc);
+-  let stopped = false;
+-  const timer = setTimeout(() => proc.kill(), 20 * 60 * 1000);
+-  void proc.wait().then(() => {
+-    stopped = true;
+-    clearTimeout(timer);
+-    const at = serving.indexOf(proc);
+-    if (at >= 0) serving.splice(at, 1);
+-  });
+-  // ffmpeg prints the input it opened just before it listens; knocking on
+-  // the port to find out would use up the one request it answers.
+-  const until = Date.now() + 15000;
+-  while (!proc.errorOutput().includes("Input #0")) {
+-    if (stopped) throw new Error(`ffmpeg: ${proc.errorOutput().trim().split("\n").pop()}`);
+-    if (Date.now() > until) {
+-      proc.kill();
+-      throw new Error(t("The audio didn't start in time"));
+-    }
+-    await sleep(5);
+-  }
+-  // Between that line and listening ffmpeg only reads its options.
+-  await sleep(40);
+-  return `http://127.0.0.1:${port}/`;
+-}
+-
+-// The quality the app asked for last, kept: what the songs played next, and
+-// those worked out ahead, will want.
+-let wanted: string | null = null;
+-export const wantedQuality = (): string => (wanted ??= host.storage.get<string>("quality") ?? "");
+-
+-export async function stream({ id, quality }: { id: string; quality?: string }): Promise<Stream> {
+-  // At every quality: there is no lossless of an upload to ask for.
+-  if (isLibrarySong(id)) return uploadStream(id);
+-  if (!isCatalogID(id)) throw fail("unavailable", t("Apple Music won't play this song"));
+-  if ((quality ?? "") !== wantedQuality()) host.storage.set("quality", (wanted = quality ?? ""));
+-  if (quality === "lossless") {
+-    const lossless = await losslessStream(id);
+-    if (lossless) return lossless;
+-  }
+-  needAccount();
+-  let song = await resolve(id);
+-  try {
+-    return await play(id, song);
+-  } catch (e) {
+-    if (!song.kept || codeOf(e) || (e as { stale?: boolean }).stale === false) throw e;
+-    // What was kept no longer opens, as Apple may have moved the audio: ask again.
+-    forget(id);
+-    song = await resolve(id);
+-    return await play(id, song);
+-  }
+-}
+-
+-async function play(id: string, song: Resolved): Promise<Stream> {
+-  let base: string | null = null;
+-  if (!helperMissing()) {
+-    try {
+-      base = await helperBase();
+-    } catch (e) {
+-      // Not allowed to start programs: neither would ffmpeg be.
+-      if (codeOf(e)) throw e;
+-      if (!helperMissing())
+-        console.log(`Apple Music: playing through ffmpeg, as amhelper didn't start: ${(e as Error).message}`);
+-    }
+-  }
+-  if (base) {
+-    const { url, loudness } = await viaHelper(base, id, song);
+-    return { url, type: "m4a", quality: "high", bitRate: 256000, ...soundCheck(loudness) };
+-  }
+-  return { url: await serve(song.media, song.key), type: "aac", quality: "high", bitRate: 256000 };
+-}
+diff --git a/helper/main.go b/helper/main.go
+--- a/helper/main.go
++++ b/helper/main.go
+@@ -1,38 +1,6 @@
+-// amhelper plays Apple Music for the MyGo Music plugin, decrypting Apple's
+-// encrypted files as they come from its CDN and serving them, a fragment at
+-// a time, on 127.0.0.1, where the app plays them. The AAC the plugin gets the
+-// key of itself (aac.go). The ALAC it asks a wrapper for: the playlist and
+-// the key templates. It also keeps the covers of the listener's own
+-// playlists (cover.go), and fetches the songs they uploaded (upload.go).
+-//
+-// The plugin starts it and writes one JSON line to its stdin, {"wrapper",
+-// "token", "cache", "covers", "uploads"}, the wrapper empty when there is
+-// none; it answers one line, {"port", "secret"}, and serves under /<secret>/
+-// until its stdin closes:
+-//
+-//	POST /<secret>/aac/<id>            {media, key, seconds}: the song's AAC, answering its loudness
+-//	GET /<secret>/aac/<id>.m4a         that song, decrypted, as fragmented MP4
+-//	POST /<secret>/cover/<name>        {url}: keeps a playlist cover in covers
+-//	POST /<secret>/upload/<id>         {url}: an uploaded song's link, answering {size}
+-//	GET /<secret>/upload/<id>.m4a      that song, as it comes, kept in uploads once whole
+-//	GET /<secret>/status               the wrapper's {ready, regions}
+-//	POST /<secret>/wake                wakes the wrapper (one on Cloudflare sleeps)
+-//	GET /<secret>/token?account=       an account's {token, region, next, account} (account.go)
+-//	GET /<secret>/find/<id>            resolves the song only, without its keys
+-//	GET /<secret>/prepare/<id>         resolves the song and fetches its keys
+-//	GET /<secret>/song/<id>.m4a        the song's ALAC, decrypted, as fragmented MP4
+-//
+-// find, prepare and song take maxRate and maxBits, limits on the variant chosen;
+-// ahead=1, for a song worked out before it's played, which waits behind the
+-// songs played (queue.go);
+-// and master, the song's master playlist as Apple's catalog lists it
+-// (extendedAssetUrls.enhancedHls). With master and without device=1 the
+-// wrapper is asked for the keys only. device=1 asks the wrapper for its
+-// device playlist first, which lists the 88.2, 96 and 192 kHz ALAC that the
+-// catalog's sometimes leaves out, and falls back to master. prepare answers
+-// the variant and how long each step took. Errors are {code, message}: code
+-// "noALAC" when the song has none, "account" when the wrapper doesn't hold
+-// the account named, "wrapper" when the wrapper failed or there is none.
++// amhelper serves Apple Music AAC and personal uploads on a loopback port.
++// It reads one JSON configuration line with the upload cache path, prints
++// the port and secret, and exits when the plugin closes stdin.
+ package main
+ 
+ import (
+@@ -58,11 +26,7 @@
+ )
+ 
+ type config struct {
+-	Wrapper string `json:"wrapper"`
+-	Token   string `json:"token"`
+-	Cache   string `json:"cache"`   // a folder to keep keys and songs in; "" for none
+-	Covers  string `json:"covers"`  // a folder to keep playlist covers in; "" for none
+-	Uploads string `json:"uploads"` // a folder to keep uploaded songs in; "" for none
++	Uploads string `json:"uploads"`
+ }
+ 
+ func main() {
+@@ -77,14 +41,6 @@
+ 	if err := json.Unmarshal(line, &cfg); err != nil {
+ 		log.Fatalf("config: %v", err)
+ 	}
+-	st := &store{dir: cfg.Cache}
+-	// Without a wrapper there's AAC and covers, and no ALAC.
+-	var w *wrapper
+-	if strings.TrimSpace(cfg.Wrapper) != "" {
+-		if w, err = newWrapper(cfg.Wrapper, cfg.Token, st); err != nil {
+-			log.Fatal(err)
+-		}
+-	}
+ 	l, err := net.Listen("tcp", "127.0.0.1:0")
+ 	if err != nil {
+ 		log.Fatal(err)
+@@ -92,34 +48,18 @@
+ 	secret := make([]byte, 16)
+ 	_, _ = rand.Read(secret)
+ 	cdn := cdnClient(os.Getenv("AMHELPER_APPLE"))
+-	s := &server{wrapper: w, store: st, cdn: cdn, tracks: newLRU[cachedTrack](tracksKept), resolving: map[string]*resolveCall{},
+-		aac: newLRU[aacSong](aacKept), aacOpened: map[string]*openedMedia{}, covers: newCovers(cfg.Covers),
+-		uploads: newUploads(context.Background(), cfg.Uploads, cdn)}
+-	for k, t := range st.tracks() {
+-		s.tracks.put(k, t)
++	s := &server{
++		cdn:       cdn,
++		uploads:   newUploads(context.Background(), cfg.Uploads, cdn),
++		aac:       newLRU[aacSong](aacKept),
++		aacOpened: map[string]*openedMedia{},
+ 	}
+ 	prefix := "/" + hex.EncodeToString(secret)
+ 	mux := http.NewServeMux()
+ 	mux.HandleFunc("POST "+prefix+"/aac/{id}", s.aacRegister)
+ 	mux.HandleFunc("GET "+prefix+"/aac/{file}", s.aacSongFile)
+-	mux.HandleFunc("POST "+prefix+"/cover/{name}", s.cover)
+ 	mux.HandleFunc("POST "+prefix+"/upload/{id}", s.uploadRegister)
+ 	mux.HandleFunc("GET "+prefix+"/upload/{file}", s.uploadFile)
+-	needsWrapper := func(h http.HandlerFunc) http.HandlerFunc {
+-		return func(rw http.ResponseWriter, r *http.Request) {
+-			if s.wrapper == nil {
+-				reply(rw, http.StatusBadGateway, errorBody{"wrapper", "no wrapper set"})
+-				return
+-			}
+-			h(rw, r)
+-		}
+-	}
+-	mux.HandleFunc("GET "+prefix+"/status", needsWrapper(s.status))
+-	mux.HandleFunc("POST "+prefix+"/wake", needsWrapper(s.wake))
+-	mux.HandleFunc("GET "+prefix+"/token", needsWrapper(s.token))
+-	mux.HandleFunc("GET "+prefix+"/find/{id}", needsWrapper(s.findOnly))
+-	mux.HandleFunc("GET "+prefix+"/prepare/{id}", needsWrapper(s.prepare))
+-	mux.HandleFunc("GET "+prefix+"/song/{file}", needsWrapper(s.song))
+ 	go func() { log.Fatal(http.Serve(l, mux)) }()
+ 
+ 	hello, _ := json.Marshal(map[string]any{"port": l.Addr().(*net.TCPAddr).Port, "secret": hex.EncodeToString(secret)})

@@ -36,7 +36,6 @@ body:
       label: 播放器 / Player
       options:
         - YesPlayMusic
-        - Sonara
         - 其他 / Other
     validations:
       required: true
@@ -44,7 +43,7 @@ body:
     id: versions
     attributes:
       label: 播放器与插件版本 / Versions
-      placeholder: "例如：YesPlayMusic 3.2.0 / 插件 0.2.5（或 Sonara 1.7.3 / 插件 0.2.5）"
+      placeholder: "例如：YesPlayMusic 3.2.0 / 插件 0.3.0"
     validations:
       required: true
   - type: textarea
@@ -64,9 +63,7 @@ body:
       description: |
         插件会自动生成一份**已去隐私**的统一诊断文件 `feedback-log.txt`（不含账号、令牌、密钥或本机路径），可直接复制内容贴在下方或拖入上传，无需寻找其他日志：
         - **macOS (YesPlayMusic 3.2+)**：`~/Library/Application Support/YesPlayMusic-go/plugin-data/jdxb.apple-music/files/feedback-log.txt`
-        - **macOS (Sonara)**：`~/Library/Application Support/Sonara/plugin-data/jdxb.apple-music/files/feedback-log.txt`
         - **Windows (YesPlayMusic 3.2+)**：`%APPDATA%\YesPlayMusic-go\plugin-data\jdxb.apple-music\files\feedback-log.txt`
-        - **Windows (Sonara)**：`%APPDATA%\Sonara\plugin-data\jdxb.apple-music\files\feedback-log.txt`
         - **Linux (YesPlayMusic 3.2+)**：`~/.config/YesPlayMusic-go/plugin-data/jdxb.apple-music/files/feedback-log.txt`（若设置了 `$XDG_CONFIG_HOME` 则在其下）
         （如遇无损/登录问题，先点一次设置里的「测试连接」再复制该文件，记录会更完整。）
       render: text

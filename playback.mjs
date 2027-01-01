@@ -8,7 +8,6 @@ import { isCatalogSong, isLibrarySong } from "./models.mjs";
 import { probeUpload } from "./alac.mjs";
 import { diagEvent, diagState, syncSidecarDiag } from "./diag.mjs";
 import {
-  BUNDLE_VARIANT,
   BUNDLED_AMDL_TARGETS,
   isHelperPlatformBundled,
   isLosslessPlatformBundled,
@@ -58,6 +57,10 @@ function losslessMaxRate(mode) {
 const cacheKey = "appleMusicPlaybackCache";
 const playbackCacheFile = "playback-cache-v1.json";
 const cacheLimit = 3000;
+const pluginSourceId = "jdxb.apple-music";
+const pendingFallbackTtlMs = 15 * 60 * 1000;
+const fallbackToastDedupMs = 30 * 1000;
+const pendingFallbackLimit = 64;
 let playback;
 let local;
 // 全局单实例在线无损 sidecar(避免 Windows 并发启动双 amdl.exe 争用 amdl.db/文件锁)
@@ -69,6 +72,29 @@ let sidecarSignInEpoch = 0;
 const signInEpochWaiters = new Set();
 // 按当前 host 实例记住 WebView2 缺失状态（真实运行时随宿主生命周期保持，不被 resetPlayback 清空）
 let webViewUnavailableHost;
+
+function isProcessPermissionDenied(cause) {
+  const message = String(cause?.message ?? "");
+  // YesPlayMusic 3.2.0 host.spawn. Other launch errors do not imply a disabled switch.
+  return /^(?:spawn: )?starting programs is not allowed(?:: allow it for this plugin in Settings)?$/i.test(message);
+}
+
+// Manual tokens and AAC-only packages do not run the login helper. Ask the
+// host to start the bundled playback helper in its immediate-exit mode.
+export function playbackPermissionDenied() {
+  if (!isHelperPlatformBundled(host.platform, host.arch)) return false;
+  try {
+    const process = host.spawn(helperProgram(), ["--check-permission"]);
+    try { process?.closeStdin?.(); } catch {}
+    try {
+      const waiting = process?.wait?.();
+      if (waiting && typeof waiting.catch === "function") void waiting.catch(() => {});
+    } catch {}
+    return false;
+  } catch (cause) {
+    return isProcessPermissionDenied(cause);
+  }
+}
 
 function bumpSignInEpoch() {
   sidecarSignInEpoch++;
@@ -286,24 +312,66 @@ function persistPlaybackCache(state) {
   host.storage.set(cacheKey, payload);
 }
 
-/** 刷新单曲音源:驱逐该曲内存与磁盘播放缓存,并作废该曲在途解析结果。 */
-export function refreshSong(id) {
-  if (!playback || !id) return;
-  playback.refreshEpochs ??= new Map();
-  playback.refreshEpochs.set(id, (playback.refreshEpochs.get(id) ?? 0) + 1);
-  for (const key of [...playback.pending.keys()]) {
-    if (key.endsWith("/" + id)) playback.pending.delete(key);
-  }
-  if (playback.songs.delete(id)) {
-    if (playback.persistTimer !== undefined) {
-      clearTimeout(playback.persistTimer);
-      playback.persistTimer = undefined;
+/** 刷新单曲音源:清除无损跳过冷却、驱逐该曲 JS/磁盘缓存及 Go sidecar 单曲计划缓存,并作废在途解析。 */
+export async function refreshSong(id) {
+  clearLosslessSkip();
+  if (!id) return false;
+  if (playback) {
+    playback.refreshEpochs ??= new Map();
+    // Upload cache keys survive helper restarts. A manual refresh needs a fresh key even for the same URL.
+    playback.refreshEpochs.set(id, Math.max(Date.now(), (playback.refreshEpochs.get(id) ?? 0) + 1));
+    for (const key of [...playback.pending.keys()]) {
+      if (key.endsWith("/" + id)) playback.pending.delete(key);
     }
+    if (playback.songs.delete(id)) {
+      if (playback.persistTimer !== undefined) {
+        clearTimeout(playback.persistTimer);
+        playback.persistTimer = undefined;
+      }
+      try {
+        persistPlaybackCache(playback);
+      } catch {
+        // Keep working even if host.files cannot persist immediately.
+      }
+    }
+  } else {
+    // Playback state is created lazily. Remove a persisted entry even when no
+    // stream has been opened since the application started.
     try {
-      persistPlaybackCache(playback);
+      const account = playbackClient();
+      const entries = loadPersistedPlaybackCache(account.id, account.storefront);
+      const remaining = entries.filter(([songId]) => songId !== id);
+      if (remaining.length !== entries.length) {
+        persistPlaybackCache({ account, songs: new Map(remaining) });
+      }
     } catch {
-      // Keep working even if host.files cannot persist immediately.
+      // The sidecar refresh below remains best effort when no session exists.
     }
+  }
+  const helper = playback?.alacHelper ?? sharedSidecar;
+  if (!helper || helper.cancelled || typeof fetch !== "function") return false;
+  try {
+    const base = await raceDeadline(helper.ready, Date.now() + 1500, "timeout");
+    if (!base) return false;
+    const ids = [String(id)];
+    const replacement = playback?.losslessAliases?.get(String(id));
+    if (replacement && !ids.includes(replacement)) ids.push(replacement);
+    let refreshed = false;
+    for (const refreshId of ids) {
+      const res = await fetch(`${base}/apple-music/amdl/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: refreshId }),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (res && typeof res.text === "function" && !res.bodyUsed) {
+        await res.text().catch(() => {});
+      }
+      refreshed ||= Boolean(res?.ok);
+    }
+    return refreshed;
+  } catch {
+    return false;
   }
 }
 
@@ -326,7 +394,7 @@ export function resetPlayback() {
 
 onSessionReset(resetPlayback);
 
-function helperProgram() {
+export function helperProgram() {
   const x64 =
     host.arch === "amd64" || host.arch === "x64" || host.arch === "x86_64";
   const known =
@@ -338,7 +406,7 @@ function helperProgram() {
       "unsupported",
       tr(
         "Wrong package for this OS. Install from jdxbb/ypm-plugin-apple-music-jdxb for Apple Silicon Mac or Windows.",
-        "当前安装的是 Linux x64 / Intel Mac 专用包。Apple Silicon Mac 或 Windows 请改用主仓库 jdxbb/ypm-plugin-apple-music-jdxb 安装。",
+        "当前安装包不适用于此系统。Apple Silicon Mac 或 Windows 请从 jdxbb/ypm-plugin-apple-music-jdxb 安装。",
       ),
     );
   }
@@ -453,14 +521,14 @@ async function startHelper(state, attempt, command, config) {
     if (sharedSidecar === attempt) sharedSidecar = undefined;
     attempt.process?.kill();
     checkAccount(state);
-    if (/allow/i.test(cause?.message ?? "")) {
+    if (isProcessPermissionDenied(cause)) {
       diagEvent("helper", "start_failed", {
         mode: isSidecar ? "sidecar" : state.directory ? "local" : "aac",
         reason: "process_denied",
       }, { flush: true });
       throw Object.assign(error(
         "setup",
-        "Allow Apple Music to start programs in its settings, to play songs",
+        "In Plugin Settings, enable “Run local programs” and click Save.",
       ), { diagnostic: "process_denied" });
     }
     diagEvent("helper", "start_failed", {
@@ -469,7 +537,7 @@ async function startHelper(state, attempt, command, config) {
     }, { flush: true });
     throw Object.assign(error(
       "setup",
-      "The Apple Music playback helper could not start. Check the plugin's permission to run programs, executable permission on macOS/Linux, or antivirus/Defender on Windows.",
+      "Playback helper unavailable. Check program permission or security software.",
     ), { diagnostic: "helper_start_failed" });
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -506,7 +574,7 @@ async function register(state, command, path, payload, timeout) {
         throw Object.assign(
           error(
             "failed",
-            "The Apple Music playback helper could not prepare this song.",
+            host.t("Playback helper could not prepare this song."),
           ),
           {
             stale: body?.code === "media",
@@ -520,7 +588,7 @@ async function register(state, command, path, payload, timeout) {
       if (cause?.stale === true) throw cause;
       throw error(
         "failed",
-        "The Apple Music playback helper could not prepare this song.",
+        host.t("Playback helper could not prepare this song."),
       );
     }
   }
@@ -561,7 +629,7 @@ function alacHelperAttempt(state) {
     await awaitSidecarClosing();
     checkAccount(state);
     if (helper.cancelled || sharedSidecar !== helper) {
-      throw error("failed", "The online lossless helper could not prepare this song.");
+      throw error("failed", host.t("Playback helper could not prepare this song."));
     }
     return startHelper(state, helper, helperProgram(), {
       mode: "sidecar",
@@ -588,7 +656,7 @@ function authSidecarAttempt({ withDeveloperToken = false } = {}) {
   helper.ready = (async () => {
     await awaitSidecarClosing();
     if (helper.cancelled || sharedSidecar !== helper) {
-      throw error("setup", "The amdl backend is unavailable on this platform. Use AAC quality.");
+      throw error("setup", host.t("Lossless backend unavailable here. Use AAC."));
     }
     let developerToken = "";
     if (withDeveloperToken) {
@@ -599,7 +667,7 @@ function authSidecarAttempt({ withDeveloperToken = false } = {}) {
       }
     }
     if (helper.cancelled || sharedSidecar !== helper) {
-      throw error("setup", "The amdl backend is unavailable on this platform. Use AAC quality.");
+      throw error("setup", host.t("Lossless backend unavailable here. Use AAC."));
     }
     return startHelper(state, helper, helperProgram(), {
       mode: "sidecar",
@@ -753,80 +821,168 @@ export function playbackNotice(detail) {
   const code = /\bapple_code=(3006|3046|3062|3076|3077|5113|-1002|-29004)\b/.exec(text)?.[1];
   if (code) {
     if (code === "3006") return tr(
-      "Apple declined playback authorization (3006). Sign in again and check your subscription.",
-      "Apple 拒绝播放授权（3006），请重新登录并核对订阅状态。",
+      "Playback authorization denied (3006). Sign in again and check your subscription.",
+      "播放授权被拒（3006），请重新登录并检查订阅。",
     );
     if (code === "3062") return tr(
-      "Apple restricted playback for this account (3062). Check active devices and try again.",
-      "Apple 限制了当前账号的播放请求（3062），请检查其他设备或账号状态后重试。",
+      "Playback restricted for this account (3062). Check active devices.",
+      "当前账号播放受限（3062），请检查活跃设备。",
     );
     if (code === "-29004") return tr(
       "Invalid device state (-29004).",
       "设备状态异常（-29004）。",
     );
     if (code === "5113") return tr(
-      "Subscription authorization refresh failed (5113). Check your subscription and sign in again.",
-      "订阅授权刷新失败（5113），请核对订阅状态并重新登录。",
+      "Subscription authorization failed (5113). Check your subscription and sign in.",
+      "订阅授权失败（5113），请检查订阅并重新登录。",
     );
     return tr(
-      "Track unavailable for this account or region ({code}).",
-      "当前账号或地区暂时无法播放该曲目（{code}）。",
+      "Track unavailable in your account region ({code}). Search in that region.",
+      "当前账号地区无法播放该曲目（{code}），请按该地区搜索。",
     ).replace("{code}", code);
   }
   if (text.includes("apple_code=3058")) return tr(
     "Apple device limit (3058). Check computer authorizations and associated devices.",
-    "Apple 返回设备授权限制（3058），请核对电脑授权和关联设备。",
+    "Apple 设备授权受限（3058），请检查电脑授权和关联设备。",
   );
   if (text.includes("reason=amd_clock_rejected")) return tr(
-    "Device or clock verification failed. Check system clock sync and try again.",
-    "系统时间或设备校验失败，请检查系统时间同步后重试。",
+    "Device or clock check failed. Check system time.",
+    "设备或时间校验失败，请检查系统时间。",
   );
   if (text.includes("reason=device_cooldown")) return tr(
-    "Temporary pause after a device limit. Try again later.",
-    "引擎因近期设备限制暂缓播放，请稍后重试。",
+    "Device-limit cooldown. Try again later.",
+    "设备限制冷却中，请稍后重试。",
   );
   if (text.includes("reason=no_playback_account")) return tr(
-    "No eligible playback account.",
-    "引擎暂时没有可用于播放的账号。",
+    "No playback account available.",
+    "没有可用播放账号。",
   );
   if (text.includes("reason=subscription_inactive")) return tr(
-    "Check your Apple Music subscription status.",
-    "引擎报告订阅未生效，请核对订阅状态。",
+    "Subscription inactive. Check your subscription.",
+    "订阅未生效，请检查订阅。",
   );
   if (/reason=(session_expired|reauth_required)/.test(text)) return tr(
-    "Playback authorization requires a new sign-in.",
-    "播放授权需要重新验证，请重新登录。",
+    "Playback authorization needs reauthentication.",
+    "播放授权需要重新验证。",
   );
   if (text.includes("reason=needs_login")) return tr(
-    "Account status indicates sign-in is needed.",
-    "账号状态提示需要重新登录。",
+    "Account needs sign-in.",
+    "账号需要重新登录。",
   );
   if (text.includes("reason=device_limit_reached")) return tr(
-    "Recent device limit. Current cause unknown.",
-    "近期有设备授权限制，本次原因未确认。",
+    "Recent device limit. Cause unconfirmed.",
+    "近期有设备授权限制，原因未确认。",
   );
   if (text.includes("category=account")) return tr(
     "Playback authorization failed. Cause unknown.",
-    "播放授权失败，具体原因未确认。",
+    "播放授权失败，原因未确认。",
   );
   if (text.includes("category=rateLimited") || text.includes("AMDL_HTTP_429")) return tr(
-    "Too many requests to Apple. Try again shortly.",
-    "请求过于频繁，请稍后重试。",
+    "Too many requests. Try again soon.",
+    "请求过多，请稍后重试。",
   );
   if (text.includes("category=network") || text.includes("AMDL_TIMEOUT") || text.includes("AMDL_TRANSPORT")) return tr(
-    "Could not reach Apple or request timed out. Check your network and try again.",
-    "无法连接 Apple 或请求超时，请检查网络后重试。",
+    "Apple connection failed or timed out. Check your network.",
+    "无法连接 Apple 或请求超时，请检查网络。",
   );
   if (text.includes("category=quality") || text.includes("category=unavailable") || text.includes("AMDL_HTTP_406")) return tr(
-    "Selected lossless quality is unavailable for this track in your storefront.",
-    "该曲目在当前账号地区暂不支持所选无损音质或暂不可用。",
+    "Selected lossless quality is unavailable in your account region.",
+    "当前账号地区不支持所选无损音质。",
   );
   return "";
 }
 
+// YesPlayMusic sends current playback and lookahead requests through the same
+// stream entry point. Only the current track should receive a user-facing
+// fallback toast. If an older host has no state snapshot, retain the previous
+// behavior so the stream itself is never blocked by this check.
+async function isCurrentPlaybackTrack(id) {
+  if (typeof host?.player?.current !== "function") return true;
+  try {
+    const snapshot = await host.player.current();
+    const track = snapshot?.track;
+    return snapshot?.playing !== false &&
+      track?.source === pluginSourceId && String(track.id ?? "") === String(id);
+  } catch {
+    return true;
+  }
+}
+
+function prunePendingFallbacks(state, now = Date.now()) {
+  const pending = state?.pendingFallbacks;
+  if (!(pending instanceof Map)) return;
+  for (const [id, entry] of pending) {
+    if (!entry?.notice || !Number.isFinite(entry.at) || now - entry.at > pendingFallbackTtlMs) {
+      pending.delete(id);
+    }
+  }
+  while (pending.size > pendingFallbackLimit) {
+    const oldest = pending.keys().next().value;
+    if (oldest === undefined) break;
+    pending.delete(oldest);
+  }
+}
+
+function rememberPendingFallback(state, id, notice, tier) {
+  if (!state || !notice || id === undefined || id === null) return;
+  state.pendingFallbacks ??= new Map();
+  const key = String(id);
+  prunePendingFallbacks(state);
+  state.pendingFallbacks.delete(key);
+  state.pendingFallbacks.set(key, { notice, tier, at: Date.now() });
+  prunePendingFallbacks(state);
+}
+
+function clearPendingFallback(state, id) {
+  state?.pendingFallbacks?.delete(String(id));
+}
+
+function showFallbackToast(state, id, notice, tier, trigger = "stream") {
+  if (!state || !notice) return false;
+  const key = String(id);
+  state.fallbackToastShown ??= new Map();
+  const now = Date.now();
+  const previous = state.fallbackToastShown.get(key);
+  const duplicate = previous?.notice === notice && now - previous.at < fallbackToastDedupMs;
+  const result = duplicate ? "deduped" : "shown";
+  diagEvent("stream", "aac_fallback_ok", {
+    id: isLibrarySong(id) ? "upload" : id,
+    tier,
+    notice: result,
+    trigger,
+  }, { flush: true });
+  if (duplicate) return false;
+  state.fallbackToastShown.set(key, { notice, at: now });
+  state.lastNotice = notice;
+  console.log("[lossless] stage=stream_fallback result=aac_prepared");
+  const prefix = tr("Fell back to AAC. ", "已回退 AAC。 ");
+  try { host.ui?.toast?.(prefix + notice); } catch {}
+  return true;
+}
+
+/**
+ * Consume a fallback recorded during lookahead when the host reports that the
+ * same Apple Music track has actually started playing. YesPlayMusic may reuse
+ * the cached AAC stream without calling stream() again, so this callback is
+ * the reliable deferred-notice path.
+ */
+export function notifyFallbackOnPlayback({ track, playing = false } = {}) {
+  if (!playing || track?.source !== pluginSourceId || track?.id === undefined || track?.id === null) {
+    return false;
+  }
+  const state = playback;
+  if (!state?.pendingFallbacks) return false;
+  prunePendingFallbacks(state);
+  const key = String(track.id);
+  const entry = state.pendingFallbacks.get(key);
+  if (!entry) return false;
+  state.pendingFallbacks.delete(key);
+  return showFallbackToast(state, track.id, entry.notice, entry.tier, "playback");
+}
+
 function losslessPrepareError(detail) {
   const clean = sanitizeLosslessDetail(detail);
-  const err = error("failed", "The online lossless helper could not prepare this song.");
+  const err = error("failed", host.t("Playback helper could not prepare this song."));
   return clean ? Object.assign(err, { detail: clean }) : err;
 }
 
@@ -837,7 +993,7 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
     const base = await raceDeadline(
       helper.ready,
       deadline,
-      "The online lossless helper could not prepare this song.",
+      host.t("Playback helper could not prepare this song."),
     );
     checkAccount(state);
     const remaining = deadline - Date.now();
@@ -860,13 +1016,13 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
         const message = String(body?.message ?? "");
         if (message.startsWith("AMDL_LOGIN_REQUIRED")) {
           throw Object.assign(
-            error("setup", "Online lossless needs a sign-in. Use the plugin's Sign In button, then try again."),
+            error("setup", host.t("Sign in for online lossless, then retry.")),
             { amdlLogin: true }
           );
         }
         if (message.startsWith("AMDL_UNAVAILABLE")) {
           throw Object.assign(
-            error("setup", "The amdl backend is unavailable on this platform. Use AAC quality."),
+            error("setup", host.t("Lossless backend unavailable here. Use AAC.")),
             { amdlUnavailable: true, detail: sanitizeLosslessDetail(message) }
           );
         }
@@ -878,7 +1034,12 @@ async function registerSongUrl(state, id, maxRate, budgetMs = 28000) {
       if (String(body.codec ?? "").toLowerCase() !== "alac") {
         throw losslessPrepareError(`codec=${String(body.codec ?? "") || "empty"}`);
       }
-      return { url: body.url, size: body.size };
+      return {
+        url: body.url,
+        size: body.size,
+        ...(Number.isSafeInteger(body.bitRate) && body.bitRate > 0 ? { bitRate: body.bitRate } : {}),
+        ...(body.loudness && typeof body.loudness === "object" ? { loudness: body.loudness } : {}),
+      };
     } catch (cause) {
       checkAccount(state);
       if (state.alacHelper !== helper && attempt === 0 && deadline - Date.now() > 4000) continue;
@@ -893,7 +1054,7 @@ function isRegionalLosslessFailure(detail) {
   return text.includes("AMDL_HTTP_406") || /\bapple_code=(?:3046|3076|3077|-1002)\b/.test(text);
 }
 
-async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
+async function playCatalogLossless(state, id, mode, maxRate, budgetMs, checkFresh) {
   const startedAt = Date.now();
   const deadline = startedAt + Math.max(8000, budgetMs);
   let equivalentRetry = false;
@@ -902,6 +1063,7 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
     registered = await registerSongUrl(state, id, maxRate, budgetMs);
   } catch (cause) {
     checkAccount(state);
+    checkFresh();
     const remaining = deadline - Date.now();
     if (
       !isRegionalLosslessFailure(cause?.detail) ||
@@ -923,6 +1085,7 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
       throw cause;
     }
     checkAccount(state);
+    checkFresh();
     if (!replacement || replacement.id === id) {
       diagEvent("lossless", "equivalent_miss", { id, sf: state.account.storefront });
       throw cause;
@@ -931,15 +1094,20 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
     if (retryBudget < 2000) throw cause;
     equivalentRetry = true;
     diagEvent("lossless", "equivalent_retry", { id, replacement: replacement.id, sf: state.account.storefront });
+    state.losslessAliases ??= new Map();
+    state.losslessAliases.set(String(id), String(replacement.id));
     registered = await registerSongUrl(state, replacement.id, maxRate, retryBudget);
   }
   if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
   checkAccount(state);
+  checkFresh();
   if (!state.reportedAlac || state.lastNotice) {
     console.log(`[lossless] stage=stream_prepare tier=${mode} result=alac`);
     state.reportedAlac = true;
     state.lastNotice = "";
   }
+  clearPendingFallback(state, id);
+  state.fallbackToastShown?.delete(String(id));
   diagState({ losslessSkipActive: "no" });
   diagEvent("stream", "lossless_ok", {
     id,
@@ -948,9 +1116,15 @@ async function playCatalogLossless(state, id, mode, maxRate, budgetMs) {
     eqRetry: equivalentRetry ? "yes" : "no",
     ms: Date.now() - startedAt,
   });
-  const result = { url: registered.url, type: "m4a", quality: "lossless" };
-  // size 供宿主缓存元数据使用(Size 归真;缺失时宿主记录 0)
+  const result = {
+    url: registered.url,
+    type: "m4a",
+    quality: "lossless",
+    ...streamGain(registered.loudness),
+  };
+  // size / bitRate 供宿主缓存元数据与音质展示使用
   if (Number.isSafeInteger(registered.size) && registered.size > 0) result.size = registered.size;
+  if (Number.isSafeInteger(registered.bitRate) && registered.bitRate > 0) result.bitRate = registered.bitRate;
   return result;
 }
 
@@ -967,7 +1141,13 @@ export async function losslessStatus() {
       playback.account.storefront !== account.storefront) {
     if (playback) resetPlayback();
     const entries = loadPersistedPlaybackCache(account.id, account.storefront);
-    playback = { account, songs: new Map(entries), pending: new Map() };
+    playback = {
+      account,
+      songs: new Map(entries),
+      pending: new Map(),
+      pendingFallbacks: new Map(),
+      fallbackToastShown: new Map(),
+    };
   }
   const state = playback;
   const helper = alacHelperAttempt(state);
@@ -1012,7 +1192,7 @@ function openLoginInBrowser(loginUrl) {
     throw Object.assign(
       error(
         "setup",
-        "Apple Music could not open the sign-in page in your browser.",
+        "Apple Music could not open the sign-in window.",
       ),
       { diagnostic: "browser_open_unavailable" },
     );
@@ -1024,7 +1204,7 @@ function openLoginInBrowser(loginUrl) {
     throw Object.assign(
       error(
         "setup",
-        "Apple Music could not open the sign-in page in your browser.",
+        "Apple Music could not open the sign-in window.",
       ),
       { diagnostic: "browser_open_failed" },
     );
@@ -1179,16 +1359,30 @@ function schedulePersistence(state) {
   }, 1000);
 }
 
-function streamGain(loudness) {
-  const lkfs = loudness?.lkfs;
-  if (!Number.isFinite(lkfs) || lkfs === 0) return {};
+function loudnessGain(lkfs) {
+  if (!Number.isFinite(lkfs) || lkfs === 0) return 0;
   // YesPlayMusic uses the fallback gain directly. Target Apple Sound Check's -16 LKFS.
-  const gain = Math.round((-16 - lkfs) * 100) / 100;
-  if (!gain) return {};
-  const peak = loudness?.peak;
-  return gain > 0 && Number.isFinite(peak) && peak > 0
-    ? { gain, peak }
-    : { gain };
+  return Math.round((-16 - lkfs) * 100) / 100;
+}
+
+function streamGain(loudness) {
+  if (!loudness || typeof loudness !== "object") return {};
+  const out = {};
+  const gain = loudnessGain(loudness.lkfs);
+  if (gain) {
+    out.gain = gain;
+    if (gain > 0 && Number.isFinite(loudness.peak) && loudness.peak > 0) {
+      out.peak = loudness.peak;
+    }
+  }
+  const albumGain = loudnessGain(loudness.albumLkfs);
+  if (albumGain) {
+    out.albumGain = albumGain;
+    if (albumGain > 0 && Number.isFinite(loudness.albumPeak) && loudness.albumPeak > 0) {
+      out.albumPeak = loudness.albumPeak;
+    }
+  }
+  return out;
 }
 
 async function resolveCatalogSong(state, id) {
@@ -1208,8 +1402,9 @@ async function resolveCatalogSong(state, id) {
 
 // Keep the upstream selection for normal playback. Additional clear M4A
 // candidates are considered only for the same personal upload.
-async function playUpload(state, command, id, mode) {
+async function playUpload(state, command, id, mode, checkFresh) {
   const deadline = Date.now() + 54000;
+  const refreshEpoch = state.refreshEpochs?.get(id) ?? 0;
   const alternatives = new Set();
   const [first] = await Promise.all([
     uploadLink(id, async (...args) => {
@@ -1226,6 +1421,7 @@ async function playUpload(state, command, id, mode) {
     }),
     helperAttempt(state, command).ready,
   ]);
+  checkFresh();
   alternatives.delete(first);
   let fallback;
   let firstFailure;
@@ -1233,9 +1429,11 @@ async function playUpload(state, command, id, mode) {
     const remaining = deadline - Date.now();
     if (remaining < 1000) break;
     checkAccount(state);
+    checkFresh();
     if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
     // Helper caches uploads by ID, so never reuse the original key for another asset.
-    const key = link === first ? id : "i.alt_" + host.crypto.md5(id + "/" + link);
+    const key = link === first && !refreshEpoch ? id
+      : "i.alt_" + host.crypto.md5((refreshEpoch ? id + "/" + refreshEpoch : id) + "/" + link);
     let registered;
     try {
       registered = await register(state, command, `upload/${key}`, {url:link}, Math.min(remaining, 35000));
@@ -1245,6 +1443,7 @@ async function playUpload(state, command, id, mode) {
       continue;
     }
     const {url, body:{size}} = registered;
+    checkFresh();
     const candidate = {url, type:"m4a"};
     if (Number.isSafeInteger(size) && size > 0) candidate.size = size;
     fallback ??= candidate;
@@ -1256,20 +1455,15 @@ async function playUpload(state, command, id, mode) {
       // A failed metadata read must not break normal M4A playback.
     }
     checkAccount(state);
+    checkFresh();
     if (alac) return {...candidate, quality:"lossless"};
   }
   if (!fallback && firstFailure) throw firstFailure;
   return fallback;
 }
 
-async function play(state, command, id, mode) {
-  if (isLibrarySong(id)) return playUpload(state, command, id, mode);
-  const refreshEpoch = state.refreshEpochs?.get(id) ?? 0;
-  const checkFresh = () => {
-    if ((state.refreshEpochs?.get(id) ?? 0) !== refreshEpoch) {
-      throw error("failed", "Source refreshed. Replay the song.");
-    }
-  };
+async function play(state, command, id, mode, checkFresh) {
+  if (isLibrarySong(id)) return playUpload(state, command, id, mode, checkFresh);
   const result = { type: "m4a", quality: "high", bitRate: 256000 };
   const path = `aac/${id}`;
   let song = state.songs.get(id);
@@ -1280,6 +1474,7 @@ async function play(state, command, id, mode) {
       return { ...result, url, ...streamGain(body.loudness) };
     } catch (cause) {
       if (!cause?.stale) throw cause;
+      checkFresh();
       state.songs.delete(id);
       schedulePersistence(state);
     }
@@ -1346,7 +1541,7 @@ async function matchLocal(directory, id, mode) {
   if (!state.pending.has(id)) {
     const job = localStream(state, id);
     state.pending.set(id, job);
-    const clear = () => state.pending.delete(id);
+    const clear = () => { if (state.pending.get(id) === job) state.pending.delete(id); };
     void job.then(clear, clear);
   }
   try {
@@ -1365,7 +1560,7 @@ let lastPolicyDirectory = "";
 
 export async function stream({ id }) {
   if (!isCatalogSong(id) && !isLibrarySong(id)) {
-    throw error("unavailable", "Apple Music won't play this song");
+    throw error("unavailable", host.t("Apple Music cannot play this song"));
   }
   noteActive();
   const releaseStream = beginStream();
@@ -1401,12 +1596,24 @@ export async function stream({ id }) {
         playback.account.storefront !== account.storefront)) resetPlayback();
     if (!playback) {
       const entries = loadPersistedPlaybackCache(account.id, account.storefront);
-      playback = { account, songs: new Map(entries), pending: new Map() };
+      playback = {
+        account,
+        songs: new Map(entries),
+        pending: new Map(),
+        pendingFallbacks: new Map(),
+        fallbackToastShown: new Map(),
+      };
     }
     const state = playback;
+    const streamRefreshEpoch = state.refreshEpochs?.get(id) ?? 0;
+    const checkStreamFresh = () => {
+      if ((state.refreshEpochs?.get(id) ?? 0) !== streamRefreshEpoch) {
+        throw error("failed", host.t("Source refreshed. Replay the song."));
+      }
+    };
 
     let fallbackNotice = "";
-    // 在线 ALAC(lossless/hires 两档,失败一律记录原因并回退 AAC)
+    // AAC 与在线无损共用本机程序权限。明确拒绝时直接返回设置提示。
     if (mode !== "aac" && isCatalogSong(id)) {
       if (!onlineLosslessSupported()) {
         if (!state.losslessUnsupportedLogged) {
@@ -1426,19 +1633,26 @@ export async function stream({ id }) {
         if (!job) {
           // 严守宿主 60s stream 硬上限:为无损失败回退 AAC 预留至少 18s
           const losslessBudget = Math.min(28000, Math.max(8000, streamDeadline - Date.now() - 18000));
-          job = playCatalogLossless(state, id, mode, losslessMaxRate(mode), losslessBudget);
+          job = playCatalogLossless(state, id, mode, losslessMaxRate(mode), losslessBudget, checkStreamFresh);
           state.pending.set(key, job);
-          const done = () => state.pending.delete(key);
+          const done = () => { if (state.pending.get(key) === job) state.pending.delete(key); };
           void job.then(done, done);
         }
         try {
           return await job;
         } catch (cause) {
           checkAccount(state);
+          checkStreamFresh();
           if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
           state.reportedAlac = false;
+          if (cause?.diagnostic === "process_denied") {
+            clearPendingFallback(state, id);
+            diagEvent("stream", "lossless_fail", {
+              id, tier: mode, reason: cause.diagnostic,
+            }, { flush: true });
+            throw cause;
+          }
           const reason = cause?.amdlLogin ? "login_required" : cause?.amdlUnavailable ? "engine_down"
-            : cause?.diagnostic === "process_denied" ? "process_denied"
             : cause?.code === "setup" ? "helper_start_failed" : "prepare_failed";
           if (cause?.amdlLogin || cause?.amdlUnavailable || cause?.code === "setup") {
             losslessDisable(state, 5 * 60 * 1000, reason);
@@ -1446,10 +1660,8 @@ export async function stream({ id }) {
           }
           const detail = cause?.detail ? ` (${cause.detail})` : "";
           fallbackNotice = playbackNotice(detail) || (cause?.amdlLogin
-            ? tr("Lossless sign-in required.", "无损引擎尚未登录。")
-            : reason === "process_denied"
-              ? tr("Local programs are disabled.", "本机程序权限未开启。")
-              : tr("Online lossless unavailable.", "在线无损暂不可用。"));
+            ? tr("Lossless engine not signed in.", "无损引擎未登录。")
+            : tr("Online lossless unavailable.", "在线无损不可用。"));
           console.log(
             `[playback] ${id} online lossless (${mode}) unavailable, falling back to AAC: ` +
             `stage=stream_prepare reason=${reason}${detail}`
@@ -1467,24 +1679,30 @@ export async function stream({ id }) {
     const key = mode + "/" + id;
     let job = state.pending.get(key);
     if (!job) {
-      job = play(state, command, id, mode);
+      job = play(state, command, id, mode, checkStreamFresh);
       state.pending.set(key, job);
-      const done = () => state.pending.delete(key);
+      const done = () => { if (state.pending.get(key) === job) state.pending.delete(key); };
       void job.then(done, done);
     }
     try {
       const result = await job;
       checkAccount(state);
+      checkStreamFresh();
       if (mode !== policy()) throw error("failed", "Quality changed. Please retry.");
-      if (fallbackNotice && state.lastNotice !== fallbackNotice) {
-        state.lastNotice = fallbackNotice;
-        console.log("[lossless] stage=stream_fallback result=aac_prepared");
-        diagEvent("stream", "aac_fallback_ok", {
-          id: isLibrarySong(id) ? "upload" : id,
-          tier: mode,
-        }, { flush: true });
-        const prefix = tr("Switched to AAC. ", "已切换到 AAC。");
-        try { host.ui?.toast?.(prefix + fallbackNotice); } catch {}
+      if (fallbackNotice) {
+        const currentTrack = await isCurrentPlaybackTrack(id);
+        if (currentTrack) {
+          clearPendingFallback(state, id);
+          showFallbackToast(state, id, fallbackNotice, mode, "stream");
+        } else {
+          rememberPendingFallback(state, id, fallbackNotice, mode);
+          diagEvent("stream", "aac_fallback_ok", {
+            id: isLibrarySong(id) ? "upload" : id,
+            tier: mode,
+            notice: "suppressed_noncurrent",
+            trigger: "stream",
+          }, { flush: true });
+        }
       } else {
         diagEvent("stream", isLibrarySong(id) ? "upload_ok" : "aac_ok", {
           id: isLibrarySong(id) ? "upload" : id,
@@ -1494,6 +1712,7 @@ export async function stream({ id }) {
       }
       return result;
     } catch (aacErr) {
+      if (aacErr?.diagnostic === "process_denied") clearPendingFallback(state, id);
       diagEvent("stream", isLibrarySong(id) ? "upload_fail" : "aac_fail", {
         id: isLibrarySong(id) ? "upload" : id,
         tier: mode,

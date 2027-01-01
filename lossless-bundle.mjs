@@ -6,6 +6,8 @@
 export const BUNDLE_CONFIG = Object.freeze({
   variant: "primary",
   repository: "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb",
+  otherRepository: "https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel",
+  otherTargets: Object.freeze(["linux/x64", "darwin/x64"]),
   helperTargets: Object.freeze(["darwin/arm64", "darwin/x64", "windows/x64", "windows/arm64", "linux/x64"]),
   amdlTargets: Object.freeze(["darwin/arm64", "windows/x64", "windows/arm64"]),
   amtranslateTargets: Object.freeze(["darwin/arm64", "darwin/x64"]),
@@ -52,4 +54,45 @@ export function isTranslatePlatformBundled(
   targets = BUNDLED_AMTRANSLATE_TARGETS,
 ) {
   return matchesBundleTargets(platform, arch, targets);
+}
+
+// Both packages share the plugin ID. Acknowledgement belongs to this installation,
+// independent of the signed-in account, language, version and heartbeat.
+const noticeKey = "platformNoticeDismissed";
+let noticeHost;
+
+export async function notifyPlatformOnce() {
+  const h = globalThis.host;
+  if (!h?.platform || !h.arch || !h.ui?.dialog || noticeHost === h || isLosslessPlatformBundled(h.platform, h.arch)) return;
+  noticeHost = h; // Suppress concurrent calls while the dialog is open.
+  const canSwitch = matchesBundleTargets(h.platform, h.arch, BUNDLE_CONFIG.otherTargets);
+  let confirmed;
+  try {
+    if (h.storage.get(noticeKey)) return;
+    const title = h.t("Platform compatibility");
+    confirmed = await h.ui.dialog(canSwitch ? {
+      title,
+      message: [
+        BUNDLE_VARIANT === "primary"
+          ? h.t("On this system, this package only supports AAC for online playback. The Linux x64 / Intel Mac version supports online lossless audio and automatic updates.")
+          : h.t("You installed the Linux x64 / Intel Mac package. For Apple Silicon Macs and Windows (x64 or ARM64), use the main repository instead."),
+        h.t("Go to Settings → Plugins → Install Plugin → Install from Link. Paste the link below and confirm replacement.") + "\n" + BUNDLE_CONFIG.otherRepository,
+        h.t("Switching repositories resets your plugin settings and signs you out. After installation, enable “Run local programs” and sign in again."),
+      ].join("\n\n"),
+      confirmText: h.t("Open GitHub page"),
+      cancelText: h.t("Not now"),
+    } : {
+      title,
+      message: h.t("This plugin does not yet support your operating system or CPU architecture. Some features may be unavailable or cause unexpected errors.") + "\n\n" + h.platform + " / " + normalizePlatformArch(h.arch),
+      confirmText: h.t("OK"),
+    });
+  } catch {
+    // A rejected request (e.g. a full host queue) was never shown.
+    if (noticeHost === h) noticeHost = undefined;
+    return;
+  }
+  try { h.storage.set(noticeKey, true); } catch { /* Keep the in-memory acknowledgement. */ }
+  if (confirmed === true && canSwitch) {
+    try { h.openURL(BUNDLE_CONFIG.otherRepository); } catch { /* The dialog also shows the link. */ }
+  }
 }

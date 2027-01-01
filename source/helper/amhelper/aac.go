@@ -30,9 +30,10 @@ const aacPriming = 2112
 
 // aacSong is what the plugin said of a song: where its file is and its key.
 type aacSong struct {
-	media   string
-	key     []byte
-	seconds float64 // with the priming, as the playlist adds up to
+	media    string
+	key      []byte
+	seconds  float64 // with the priming, as the playlist adds up to
+	loudness Loudness
 }
 
 // aacKept is how many songs the plugin may have handed over and not yet
@@ -145,7 +146,7 @@ func (s *server) aacRegister(w http.ResponseWriter, r *http.Request) {
 	}{io.MultiReader(bytes.NewReader(head), res.Body), res.Body}
 	opened := &openedMedia{res: res, cancel: cancel}
 	s.mu.Lock()
-	s.aac.put(id, aacSong{media: body.Media, key: key, seconds: body.Seconds})
+	s.aac.put(id, aacSong{media: body.Media, key: key, seconds: body.Seconds, loudness: loudness})
 	if old := s.aacOpened[id]; old != nil {
 		old.close()
 	}
@@ -248,9 +249,15 @@ func (s *server) aacSongFile(w http.ResponseWriter, r *http.Request) {
 	if song.seconds > 0 {
 		prime = aacPriming
 	}
+	var loudnessPtr *Loudness
+	if song.loudness.LKFS != 0 || song.loudness.AlbumLKFS != 0 {
+		l := song.loudness
+		loudnessPtr = &l
+	}
 	err = decryptStream(bufio.NewReaderSize(body, 1<<20), w, func(int, bool) (sampleDecrypter, error) { return key, nil }, streamOptions{
-		seconds: song.seconds,
-		prime:   prime,
+		seconds:  song.seconds,
+		prime:    prime,
+		loudness: loudnessPtr,
 		flush: func() {
 			if flusher != nil {
 				flusher.Flush()

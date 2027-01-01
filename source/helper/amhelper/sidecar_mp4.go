@@ -682,7 +682,7 @@ func sidecarBuildSampleEntry(info *sidecarInitInfo) ([]byte, error) {
 	return mp4MakeBox("alac", base, cookie), nil
 }
 
-func sidecarBuildMoov(info *sidecarInitInfo, samples []sidecarSample, mdatPayloadOffset uint64) ([]byte, error) {
+func sidecarBuildMoov(info *sidecarInitInfo, samples []sidecarSample, mdatPayloadOffset uint64, loudness *Loudness) ([]byte, error) {
 	timescale := info.Timescale
 	if timescale == 0 {
 		timescale = info.SampleRate
@@ -765,12 +765,15 @@ func sidecarBuildMoov(info *sidecarInitInfo, samples []sidecarSample, mdatPayloa
 		mp4U32(0x00010000), mp4U16(0x0100), mp4U16(0),
 		make([]byte, 8), make([]byte, 36), make([]byte, 24), mp4U32(nextTrackID),
 	)
+	if udta := buildReplayGainUdta(loudness); len(udta) > 0 {
+		return mp4MakeBox("moov", mvhd, trak, udta), nil
+	}
 	return mp4MakeBox("moov", mvhd, trak), nil
 }
 
-func sidecarBuildMp4Head(info *sidecarInitInfo, samples []sidecarSample) ([]byte, uint64, error) {
+func sidecarBuildMp4Head(info *sidecarInitInfo, samples []sidecarSample, loudness *Loudness) ([]byte, uint64, error) {
 	ftyp := info.Ftyp
-	moovPass1, err := sidecarBuildMoov(info, samples, 0)
+	moovPass1, err := sidecarBuildMoov(info, samples, 0, loudness)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -784,7 +787,7 @@ func sidecarBuildMp4Head(info *sidecarInitInfo, samples []sidecarSample) ([]byte
 		mdatHeaderLen = 16
 	}
 	mdatPayloadOffset := uint64(len(ftyp)) + uint64(len(moovPass1)) + mdatHeaderLen
-	moovFinal, err := sidecarBuildMoov(info, samples, mdatPayloadOffset)
+	moovFinal, err := sidecarBuildMoov(info, samples, mdatPayloadOffset, loudness)
 	if err != nil {
 		return nil, 0, err
 	}
