@@ -49,14 +49,15 @@
 
 ---
 
-## 0.3.0 本地候选（2027-01-01，尚未发布）
+## 0.3.0 正式双包（2027-01-01 已双仓同步发布 · 主仓 `7ff236e` / 副仓 `37108af` / tag `v0.3.0`）
 
 - 版本字段已同步到 `0.3.0`，包括 `plugin.json`、`stats.mjs`、`diag.mjs` 和 `account.mjs`。
 - 当前主包 `dist/jdxb.apple-music-0.3.0.zip` 为 `42,741,012 B` / `40.77 MiB`，SHA-256 为 `a00f46ba84b690e79263995e0bd0ff7681369eb8c0bd610e7ac604d19340b60b`。
 - 当前副包 `dist/jdxb.apple-music-0.3.0-linux-macintel.zip` 为 `36,003,266 B` / `34.33 MiB`，SHA-256 为 `52c0b6126cb0d259970cddb3d883d1b62fa0b5433c9b758d4a00d8f0a25801a5`。
 - 两份当前构建清单 SHA-256 分别为 `3bf6c59754a5bce327f22996ed57fc4b64e7cbd734b3b120e63cdc5fb0c5a284` 和 `28cd1ce62cdb43667721b9c57a93a324405a5db904b4da5e1a36d70d79d75367`。两个 ZIP 均通过 `unzip -tqq`，包内版本均为 `0.3.0`，并确认包含 `duplicateJsonKeys` 修复。
 - 全套 9 份 0.3.0 对外发布文档（主/副仓中英文 README、中英文使用指南、中英文 0.3.0 更新说明、第三方开源组件与许可声明）已完成润色、独立冷读者审校与源码对齐。14 张 0.3.0 实机截图（中英文各 7 张，均已转为 1920 宽 WebP 存入 `plugin/screenshots/`）已全部就位并通过图片审计。
-- 当前未安装到用户目录、未推送、未创建远端 Release。页面加载优化仍在用户桌面补采真实日志，公开文档不写固定毫秒或百分比承诺。
+- 主仓 [Release v0.3.0](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb/releases/tag/v0.3.0) 与副仓 [Release v0.3.0](https://github.com/jdxbb/ypm-plugin-apple-music-jdxb-linux-macintel/releases/tag/v0.3.0) 均已创建。每个 Release 只有对应的唯一 ZIP 与 `.build.json`，远端资产 `size` / `digest` 已与本地核对一致。
+- 尚未安装到用户目录。页面加载优化仍在用户桌面补采真实日志，公开文档不写固定毫秒或百分比承诺。
 
 ## 0.2.5 正式双包（2026-12-29 已双仓同步发布 · 主仓 `4edb398` / 副仓 `71b039d` / tag `v0.2.5`）
 
